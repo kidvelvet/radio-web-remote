@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.4 (2026-11-30)
 
 - A new app icon, for the home screen, the browser tab and installed apps.
   `tools/make_icons.py` makes the sizes from `tools/icon-master.png`.
