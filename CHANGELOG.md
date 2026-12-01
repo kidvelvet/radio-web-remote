@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- A new app icon, for the home screen, the browser tab and installed apps.
+  `tools/make_icons.py` makes the sizes from `tools/icon-master.png`.
+- README: install commands for Windows, the service command, and how to
+  move the server to a new computer with its accounts and certificates.
+- iPhone loudspeaker: Bluetooth and AirPlay speakers checked (IOS-6).
+
 ## 0.1.3 (2026-11-30)
 
 ### Added

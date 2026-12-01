@@ -51,14 +51,24 @@ The core is vendor-neutral; other makers can be added
 ## Quick start
 
 1. Set up the radio's menus: [docs/radio-setup.md](docs/radio-setup.md).
-2. Install on the computer cabled to the radio:
+2. Install on the computer cabled to the radio. It needs Python 3.11 or
+   newer; Windows also needs Icom's USB driver, and Linux two packages and
+   two groups. The guides say what and where:
    [Linux and Raspberry Pi](docs/install-linux.md),
    [macOS](docs/install-macos.md), [Windows](docs/install-windows.md).
-   On Linux and macOS it is one line:
+   No admin rights needed. On Linux and macOS:
 
    ```bash
    curl -fsSL https://raw.githubusercontent.com/kidvelvet/radio-web-remote/main/packaging/install.sh | sh
    ```
+
+   On Windows, in PowerShell (then open a new terminal):
+
+   ```powershell
+   irm https://raw.githubusercontent.com/kidvelvet/radio-web-remote/main/packaging/install.ps1 | iex
+   ```
+
+   Run the same line again to upgrade.
 
 3. First run, then let `doctor` find the radio and say what to fix:
 
@@ -76,15 +86,33 @@ The core is vendor-neutral; other makers can be added
    radio-web-remote user add alice --role operator --callsign N0CALL
    ```
 
-5. Start it (or install it as a service with `--service`):
+5. Start it:
 
    ```bash
    radio-web-remote serve
    ```
 
+   Or have it start at login and restart if it stops (Linux and macOS; on
+   Windows download `install.ps1` and run `.\install.ps1 -Service`):
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/kidvelvet/radio-web-remote/main/packaging/install.sh | sh -s -- --service
+   ```
+
 6. On each phone, tablet or laptop, open `https://<radio computer>:8473/setup`
    once to install the certificate ([docs/ios.md](docs/ios.md) for iPhone and
    iPad), then sign in at `https://<radio computer>:8473/`.
+
+Moving to a new computer: stop the old server, install on the new one
+(step 2), and in place of `init` copy the data folder across before the
+first start: `~/.local/share/radio-web-remote` on Linux,
+`~/Library/Application Support/radio-web-remote` on macOS,
+`%LOCALAPPDATA%\radio-web-remote` on Windows. It holds the settings, the
+accounts and the certificates, so phones keep working without installing
+the certificate again; the server issues itself a new certificate for the
+new computer's `.local` name and local addresses. Then run
+`radio-web-remote doctor`: radio ports and audio devices usually differ on
+another computer.
 
 Away from home: [docs/vpn.md](docs/vpn.md). Problems:
 [docs/troubleshooting.md](docs/troubleshooting.md).

@@ -48,8 +48,8 @@ Apple's rules for TLS server certificates on iOS 13 / macOS 10.15 and later
   mic takes a moment to open, so wait for ON AIR
   before you talk; the bar says "mic starting" until it is open. Turn the
   setting off to keep the mic open (for a headset with a microphone). Checked
-  on an iPhone (docs/hardware-test.md, IOS-6); Bluetooth and AirPlay
-  speakers not yet. WebKit bug 218012 describes the earpiece routing.
+  on an iPhone with its loudspeaker, a Bluetooth speaker and an AirPlay
+  speaker (docs/hardware-test.md, IOS-6). WebKit bug 218012 describes the earpiece routing.
 - When the app goes to the background, the screen locks or the network drops,
   PTT drops: the page releases it, and the server unkeys within the heartbeat
   timeout anyway (H7300-13: about 1 s on air in each case).
