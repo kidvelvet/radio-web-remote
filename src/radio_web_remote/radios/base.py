@@ -47,6 +47,9 @@ class Feature(Enum):
     TX_FREQUENCY = "tx_frequency"  # can read the frequency it will transmit on
     MAIN_SUB = "main_sub"  # two receive bands; controls act on the selected one
     SATELLITE = "satellite"  # can report satellite mode (TX on SUB)
+    SPLIT = "split"  # can report split / duplex (repeater shift)
+    MEMORY = "memory"  # VFO/memory select, memory list with names, save the VFO to memory
+    TONE = "tone"  # can report the FM tone setting (TONE / TSQL / DTCS and its frequency)
 
 
 class Level(Enum):
@@ -104,6 +107,26 @@ class ScopeLine:
     out_of_range: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class MemoryChannel:
+    """One memory channel as the radio holds it."""
+
+    number: int
+    bank: str | None  # radios with one set of channels per band (IC-9700): "144", ...
+    empty: bool
+    frequency_hz: int | None = None
+    mode: str | None = None  # Mode value; None if the code is not in the model's table
+    filter: int | None = None
+    data_mode: bool | None = None
+    name: str = ""
+    tone: str | None = None  # "off", "tone", "tsql", "dtcs"
+    tone_hz: float | None = None  # the frequency the tone setting uses (TONE or TSQL)
+    dtcs_code: str | None = None  # with tone "dtcs"
+    duplex: str | None = None  # "off", "dup-", "dup+", "rps"
+    split: bool | None = None
+    tx_frequency_hz: int | None = None  # split or duplex: where it transmits
+
+
 StateListener = Callable[[StateEvent], None]
 
 
@@ -121,6 +144,17 @@ class RadioRejected(RadioError):
 
 class RadioBadReply(RadioError):
     """The radio answered, but not in the form the documents describe."""
+
+
+class RadioBlank(RadioBadReply):
+    """The radio shows no frequency: memory mode on an empty channel."""
+
+
+@dataclass(frozen=True, slots=True)
+class ToneSetting:
+    mode: str  # "off", "tone", "tsql", "dtcs"
+    hz: float | None = None  # TONE: the repeater tone; TSQL: the tone squelch frequency
+    code: str | None = None  # DTCS code, e.g. "023"
 
 
 class Unsupported(RadioError):
@@ -221,6 +255,49 @@ class RadioDriver(ABC):
 
     def scope_edges(self) -> int:
         return 0
+
+    async def get_split(self) -> str:
+        """ "off", "split", "dup-", "dup+" or "rps" (DD repeater simplex)."""
+        raise Unsupported(f"{self.model_name} has no documented split read")
+
+    # Memory channels. Radios here cannot report whether they are in VFO or
+    # memory mode, or which channel is selected: callers track what they set.
+    def memory_banks(self) -> tuple[str, ...]:
+        """Separate sets of channels ("144", "430", ...); () if the radio has one set."""
+        return ()
+
+    def memory_bank_for(self, hz: int) -> str | None:
+        """The bank a VFO frequency's memories are in; None for a radio with one set."""
+        return None
+
+    def memory_channels(self) -> int:
+        return 0
+
+    def memory_name_length(self) -> int:
+        return 0
+
+    async def read_memory(self, bank: str | None, number: int) -> MemoryChannel:
+        raise Unsupported(f"{self.model_name} has no documented memory read")
+
+    async def select_vfo(self) -> None:
+        raise Unsupported(f"{self.model_name} has no documented VFO select")
+
+    async def select_memory(self, number: int) -> None:
+        """Memory mode on this channel (of the bank the radio is on)."""
+        raise Unsupported(f"{self.model_name} has no documented memory select")
+
+    async def select_memory_mode(self) -> None:
+        """Memory mode on the radio's own current channel."""
+        raise Unsupported(f"{self.model_name} has no documented memory select")
+
+    async def get_tone(self) -> ToneSetting:
+        raise Unsupported(f"{self.model_name} has no documented tone read")
+
+    async def save_vfo_to_memory(self, number: int, name: str | None) -> MemoryChannel:
+        """Switch to VFO mode, write the VFO into the channel, then name it if asked.
+
+        Returns the channel as the radio now holds it."""
+        raise Unsupported(f"{self.model_name} has no documented memory write")
 
     def coverage_hz(self) -> tuple[tuple[int, int], ...]:
         """Documented receive coverage (one version), for UI shortcuts only; () if unknown."""

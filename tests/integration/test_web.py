@@ -369,6 +369,12 @@ def test_ws_tune_and_mode(env):
         {"type": "set_frequency", "hz": True},
         {"type": "set_mode", "mode": "SSTV"},
         {"type": "set_mode", "mode": "USB", "filter": 9},
+        {"type": "select_memory", "channel": "3"},
+        {"type": "select_memory", "channel": 100},
+        {"type": "save_memory", "channel": 99, "name": 7},
+        {"type": "save_memory", "channel": 99, "name": "\u00e9"},
+        {"type": "memories", "bank": "144"},
+        {"type": "memories", "reload": "yes"},
         {"type": "launch_missiles"},
     ],
 )
@@ -939,3 +945,31 @@ async def test_control_sent_after_a_press_does_not_delay_its_key():
     ws.q.put_nowait({"type": "websocket.disconnect", "code": 1000})
     await task
     assert order[:2] == ["key", "level"]
+
+
+def test_ws_memories_select_and_save(env):
+    c = env["client"]
+    sim = env["sim"]
+    sim.state.memories[(None, 3)] = sim.memory_body(7_200_000, 0x00, 0x01, "NET 40M")
+    alice, lee = login_as(c, "alice"), login_as(c, "lee")
+    with wsc(c, cookies=alice) as wa, wsc(c, cookies=lee) as wl:
+        wa.receive_json()
+        wl.receive_json()
+        wl.send_json({"type": "memories", "bank": None})  # listeners may read the list
+        got = recv_until(wl, lambda m: m["type"] == "memories")
+        assert len(got["channels"]) == 99 and got["channels"][2]["name"] == "NET 40M"
+        wl.send_json({"type": "select_memory", "bank": None, "channel": 3})
+        assert recv_until(wl, lambda m: m["type"] == "error")["code"] == "control_denied"
+
+        wa.send_json({"type": "select_memory", "bank": None, "channel": 3})
+        st = recv_until(wa, lambda m: m["type"] == "state" and m["state"]["memory"])
+        assert st["state"]["memory"]["name"] == "NET 40M"
+        assert st["state"]["frequency_hz"] == 7_200_000
+        wa.send_json({"type": "save_memory", "channel": 99, "name": "SAVED"})
+        for ws in (wa, wl):  # every connection on the radio hears of it
+            saved = recv_until(ws, lambda m: m["type"] == "memory_saved")
+            assert saved["channel"]["number"] == 99 and saved["channel"]["name"] == "SAVED"
+        state = recv_until(wa, lambda m: m["type"] == "state" and not m["state"]["memory"])
+        assert state["state"]["frequency_hz"] == 14_074_000  # saved from the VFO
+        assert "memory" in state["state"]["features"] and "split" in state["state"]["features"]
+    assert not sim.state.memory_mode

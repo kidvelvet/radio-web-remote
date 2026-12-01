@@ -13,6 +13,7 @@ third-party copy) or confirmed on hardware. Until then the row is a
 | Short name | Document | Copy read | Primary checked |
 |------------|----------|-----------|-----------------|
 | 7300-FM | Icom IC-7300 Full Manual, section 19 "Control Command" (pp. 19-1 to 19-13) and section 12 "Set mode" | manualslib.com manual 1106166 (pages 154-163); libble.eu manual 828087 (pp. 19-7, 19-8), read 2026-11-13 | No. TODO(verify) against the Icom PDF from icomjapan.com/support |
+| 7300-PDF | Icom IC-7300 Full Manual, A7292-4EX-12b, Aug. 2024 (the same manual) | Icom's PDF, icomjapan.com/support/manual/2271, read 2026-11-30 for the memory, split and TX frequency rows | Yes, for the rows that cite it |
 | 705-CIV | Icom IC-705 CI-V Reference Guide, A7560-8EX-6, Jan. 2023 | Icom's PDF, icomjapan.com/support/manual/3064, read 2026-11-13 | Yes |
 | 705-BM | Icom IC-705 Basic Manual, A7560D-1EX-7, Sep. 2023 | Icom's PDF, icomeurope.com, read 2026-11-13 | Yes |
 | 705-AM | Icom IC-705 Advanced Manual, A7560-7EX-5, Apr. 2026 | Icom's PDF, icomjapan.com/support/manual/3063, read 2026-11-13 | Yes |
@@ -65,7 +66,15 @@ its own words. Get the PDFs from Icom to check an entry.
 | ALC meter | `15 13`, read | 7300-FM p. 19-3 | 0000=Min. to 0120=Max. |
 | DATA mode | `1A 06` + on/off + filter | 7300-FM p. 19-6 (row), p. 19-9 (layout) | 00=OFF, 01=ON, then 01-03 filter. "When 00 is set, also set 00" as the filter. Used. |
 | Time-Out Timer (CI-V) | `1A 05 0029` | 7300-FM p. 19-4 | 00=OFF, 01=3 min, 02=5, 03=10, 04=20, 05=30 min. Read `01` on the maintainer's radio after it was set to 3 min (2026-11-13), so this item number does match that firmware, unlike 0075. Not sent by this app; set it in the menu (docs/radio-setup.md). |
-| Not used yet (P1 later or P2+) | `11` ATT (00/20), `16 02` preamp (00-02), `16 12` AGC (00-03), `16 22` NB, `16 40` NR, `16 41` auto notch, `16 48` manual notch, `14 0D` notch position, `14 06` NR level, `14 12` NB level, `21 00/01/02` RIT freq / RIT on / ΔTX on, `0F` split, `07` VFO A/B, `1C 03` TX frequency, `25`/`26` selected/unselected VFO, `27 10/11` scope on / data output | 7300-FM pp. 19-3 to 19-11 | Collected 2026-11-13 with page citations; each gets a builder test before it is used. No XIT frequency command found, only ΔTX on/off. |
+| Read TX frequency | `1C 03`, reply `1C 03` + 5 freq bytes | 7300-PDF pp. 19-7, 19-9 | Used by the TX limit check, so split cannot transmit outside a user's bands. Hardware (H7300-19): the channel's transmit frequency on a 10 m repeater channel with split on, the operating frequency with split off |
+| Split, read | `0F`, reply `0F 00` OFF / `0F 01` ON | 7300-PDF p. 19-3 | Shown under the frequency with the TX frequency. No duplex codes on this model: a 10 m repeater is stored as split (H7300-19) |
+| Tone on/off, read | `16 42` repeater tone, `16 43` tone squelch, 00 OFF / 01 ON | 7300-PDF p. 19-3 | Read every poll in FM; shown as T or TSQL with its frequency (H7300-20) |
+| Tone frequencies, read | `1B 00` repeater tone, `1B 01` TSQL; 3 bytes written as digits, `00 08 85` = 88.5 Hz | 7300-PDF pp. 19-7, 19-13 | |
+| VFO mode | `07` | 7300-PDF p. 19-3 | Hardware: back to the VFO's own frequency |
+| Memory channel, memory mode | `08` + `00 01` to `00 99`; `08` alone | 7300-PDF p. 19-3 | **Hardware (H7300-19): `08` + channel in VFO mode sets the channel and stays in VFO mode; `08` alone then selects memory mode on it.** The manual does not say this |
+| Memory write | `09` | 7300-PDF p. 19-3 | Hardware: writes the VFO into the channel set by `08` + channel |
+| Memory contents | `1A 00` + channel; reply: channel, split/select byte, two 14-byte blocks (frequency, mode, filter, DATA/tone, repeater tone, TSQL tone; the second used for TX with split on), 10-character name | 7300-PDF pp. 19-4, 19-11 | Hardware: 41 bytes after `1A 00` for a stored channel, `FF` alone for an empty one; writing the bytes back with another name renames; `FF` clears. Names: ASCII 20 to 7E (p. 19-10) |
+| Not used yet (P1 later or P2+) | `11` ATT (00/20), `16 02` preamp (00-02), `16 12` AGC (00-03), `16 22` NB, `16 40` NR, `16 41` auto notch, `16 48` manual notch, `14 0D` notch position, `14 06` NR level, `14 12` NB level, `21 00/01/02` RIT freq / RIT on / ΔTX on, `07 00/01` VFO A/B, `25`/`26` selected/unselected VFO, `27 10/11` scope on / data output | 7300-FM pp. 19-3 to 19-11 | Collected 2026-11-13 with page citations; each gets a builder test before it is used. No XIT frequency command found, only ΔTX on/off. |
 | CI-V Transceive setting | `1A 05 0071`, 00 OFF / 01 ON | 7300-FM p. 19-5 | Read `01` with Transceive ON (H7300-6), but not checked with it OFF. Same firmware caveat as Echo Back. Not used yet. |
 | CI-V Output (for ANT) | `1A 05 0073` | 7300-FM p. 19-5 | p. 19-7 cites `1A 05 0157` for this, which the table lists as something else. Internal inconsistency; TODO(verify). |
 | CI-V USB port (link/unlink REMOTE) | `1A 05 0074`, read only | 7300-FM p. 19-5 | not used yet |
@@ -85,6 +94,8 @@ Not yet checked on hardware (docs/hardware-test.md, IC-705 rows).
 | Filters | FIL1 to FIL3, `01` to `03` | 705-CIV pp. 17, 27 | |
 | TX state / PTT | `1C 00` + 00 RX / 01 TX | 705-CIV p. 14 | |
 | Read TX frequency | `1C 03` | 705-CIV pp. 14, 17 | Used by the TX limit check (split) |
+| Split / duplex, read | `0F`: 00 OFF, 01 ON, 11 DUP-, 12 DUP+ | 705-CIV p. 3 | Shown under the frequency. Not yet read on an IC-705 |
+| Memory channels | `08` with groups (`08 A0`), `1A 00` with a group number | 705-CIV pp. 3, 18 | Not supported yet: a different layout from the IC-7300 and IC-9700 |
 | AF, RF gain, squelch, RF power | `14 01`, `14 02`, `14 03`, `14 0A`, 0000 to 0255 | 705-CIV pp. 3, 4 | Most significant pair first, confirmed on hardware (H705-3) |
 | S, Po, SWR, ALC meters | `15 02`, `15 11`, `15 12`, `15 13` | 705-CIV p. 4 | Calibration points as printed there |
 | DATA mode | `1A 06` + 00/01 + filter | 705-CIV pp. 14, 22 | |
@@ -125,7 +136,11 @@ Checked on firmware 1.50 (docs/hardware-test.md, H9700 rows).
 | Which band transmits | Manual: "only the Main band" except split; SUB in satellite mode | 9700-BM 3-2, 7-1 | **Hardware: the selected band transmits** (H9700-5). `1C 03` reported the real TX frequency for MAIN, SUB, satellite and a repeater shift, so the TX limit check reads it |
 | TX state / PTT; read TX frequency | `1C 00`; `1C 03` | 9700-CIV pp. 11, 13 | |
 | Levels and meters | `14 01/02/03/0A`, `15 02/11/12/13` | 9700-CIV pp. 4, 5 | Same calibration points as printed for the IC-705; AF and squelch act on the selected band (H9700-2) |
-| Split / duplex | `0F` read: 00 split off, 01 on, 11 DUP-, 12 DUP+, 13 RPS; set 10 simplex | 9700-CIV p. 4 | Used only by the hardware test; the TX check relies on `1C 03`, which includes the shift (H9700-6) |
+| Split / duplex | `0F` read: 00 split off, 01 on, 11 DUP-, 12 DUP+, 13 RPS; set 10 simplex | 9700-CIV p. 4 | Read every poll and shown under the frequency with the `1C 03` TX frequency (147.640 on 147.040 DUP+, H9700-11). The TX check relies on `1C 03`, which includes the shift (H9700-6) |
+| Tones, read | `16 42` repeater tone, `16 43` TSQL, `16 4B` DTCS (00/01); `1B 00`, `1B 01` frequencies as on the IC-7300; `1B 02` DTCS polarity and code (`00 00 23` = 023) | 9700-CIV pp. 5, 11, 20 | Read every poll in FM (H9700-12). `16 5D` (one combined tone setting) is listed as a set command only, so it is not used |
+| VFO mode; memory channel, memory mode | `07`; `08` + `0001` to `0099`; `08` alone | 9700-CIV p. 4 | Same behavior as the IC-7300 (H9700-11): `08` + channel stays in VFO mode, `08` alone selects memory mode. Channels are those of the selected band's frequency band |
+| Memory write | `09` | 9700-CIV p. 4 | Hardware: copied the VFO with DUP+, the 600 kHz offset and the tone settings |
+| Memory contents | `1A 00` + band (01 144, 02 430, 03 1.2 GHz) + channel; reply: band, channel, select, one 47-byte block (frequency, mode, filter, DATA, duplex/tone, digital squelch, tones, DTCS, DV code squelch, duplex offset, UR/R1/R2 call signs), 16-character name | 9700-CIV pp. 5, 14, 15 | **Hardware (H9700-11, firmware 1.50): 67 bytes after `1A 00`, one block.** The page numbers the name 52 to 67, right after the block, but its drawing and notes also show a second block, which is not sent. `FF` alone for an empty channel; rename and clear as on the IC-7300. Duplex offset: 3 bytes BCD in 100 Hz units, as for `0C` (p. 13) |
 | DATA mode | `1A 06` | 9700-CIV pp. 11, 18 | |
 | Scope data | `27 00`, byte 1 = 00 Main / 01 Sub scope; 475 points, 0 to 160; 11 divisions over USB | 9700-CIV pp. 12, 25 | |
 | Scope band | `27 12` 00 Main / 01 Sub | 9700-CIV p. 12 | The driver sets it with the selected band and uses it as the 27 1x selector |

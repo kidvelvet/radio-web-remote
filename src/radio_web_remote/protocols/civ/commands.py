@@ -29,6 +29,21 @@ class CivCommand(Enum):
     TX_STATE = (0x1C, b"\x00")  # read with no data, set with 00 (RX) / 01 (TX)
     READ_TX_FREQUENCY = (0x1C, b"\x03")  # read only; same 5-byte format as 03
     READ_ID = (0x19, b"\x00")  # read the transceiver ID; reply 19 00 + ID
+    # VFO and memory. 07 alone selects VFO mode; 08 + 2-byte BCD channel sets
+    # the memory channel (staying in VFO mode) and 08 alone selects memory mode;
+    # 09 writes the VFO into the set channel (hardware, 2026-11-30: H7300-19, H9700-11).
+    VFO_MODE = (0x07, b"")
+    MEMORY_MODE = (0x08, b"")
+    MEMORY_WRITE = (0x09, b"")
+    MEMORY_CONTENTS = (0x1A, b"\x00")  # read/write one channel; layout per model
+    # Tones (FM): on/off flags, and the frequencies / DTCS code they use.
+    REPEATER_TONE = (0x16, b"\x42")  # 00 OFF / 01 ON
+    TONE_SQUELCH = (0x16, b"\x43")  # 00 OFF / 01 ON
+    DTCS = (0x16, b"\x4b")  # 00 OFF / 01 ON
+    TONE_FREQUENCY = (0x1B, b"\x00")  # 3 bytes: 00, 100 Hz|10 Hz, 1 Hz|0.1 Hz
+    TSQL_FREQUENCY = (0x1B, b"\x01")
+    DTCS_CODE = (0x1B, b"\x02")  # 3 bytes: TX|RX polarity, 0|digit 1, digit 2|digit 3
+    SPLIT = (0x0F, b"")  # read: + 00 OFF / 01 ON, and on some models 11 DUP- / 12 DUP+ / 13 RPS
     # Dual-band radios (IC-9700). MAIN/SUB are bands, not VFO A/B.
     BAND_EXCHANGE = (0x07, b"\xb0")  # swap MAIN and SUB
     BAND_MAIN = (0x07, b"\xd0")  # select MAIN
@@ -182,6 +197,36 @@ def parse_mode(payload: bytes) -> tuple[int, int | None]:
     if len(data) == 2:
         return data[0], data[1]
     raise ReplyError(f"mode reply has {len(data)} data bytes")
+
+
+def parse_split(payload: bytes) -> int:
+    """0F read reply: the one state byte (meaning per model table)."""
+    prefix = CivCommand.SPLIT.prefix
+    if not payload.startswith(prefix) or len(payload) != len(prefix) + 1:
+        raise ReplyError(f"not a split reply: {payload.hex(' ')}")
+    return payload[-1]
+
+
+def decode_tone_hz(data: bytes) -> float:
+    """Tone frequency, 3 bytes written as digits: 00 08 85 is 88.5 Hz (7300-FM p. 19-13)."""
+    if len(data) != 3 or data[0] != 0:
+        raise ReplyError(f"bad tone frequency {data.hex(' ')}")
+    digits = data.hex()
+    if not digits.isdigit():
+        raise ReplyError(f"tone frequency {data.hex(' ')} is not BCD")
+    return int(digits) / 10
+
+
+def decode_dtcs(data: bytes) -> str:
+    """DTCS code and polarities (9700-CIV p. 20): "023", or "023 NR" if a polarity is reversed."""
+    if len(data) != 3 or data[1] >> 4 != 0:
+        raise ReplyError(f"bad DTCS code {data.hex(' ')}")
+    tx, rx = data[0] >> 4, data[0] & 0x0F
+    digits = (data[1] & 0x0F, data[2] >> 4, data[2] & 0x0F)
+    if tx > 1 or rx > 1 or any(d > 7 for d in digits):
+        raise ReplyError(f"bad DTCS code {data.hex(' ')}")
+    code = "".join(str(d) for d in digits)
+    return code if not (tx or rx) else f"{code} {'NR'[tx]}{'NR'[rx]}"
 
 
 def parse_tx_state(payload: bytes) -> bool:

@@ -45,7 +45,6 @@ def test_registered_with_documented_basics():
         Feature.LEVEL_RF_POWER,
         Feature.METER_SWR,
     } <= m.features
-    assert Feature.TX_FREQUENCY not in MODELS["icom.ic7300"].features  # not in its table
 
 
 def test_every_ic705_source_is_icoms_own_pdf():
@@ -95,17 +94,14 @@ async def test_scroll_modes_and_fourth_edge(rig):
 
 
 async def test_ic7300_refuses_what_only_the_705_documents():
-    driver, sim, end = await _rig(IC7300)
+    driver, _sim, end = await _rig(IC7300)
     try:
         with pytest.raises(ValueError):
             await driver.set_scope_setting("mode", "scroll-c")
         with pytest.raises(ValueError):
             await driver.set_scope_setting("edge", 4)
         with pytest.raises(Unsupported):  # not in the IC-7300 table
-            await driver.get_tx_frequency()
-        with pytest.raises(Unsupported):
             await driver.set_mode(ModeSetting(Mode.DV))
-        assert all(f.payload[:2] != b"\x1c\x03" for f in sim.received)
     finally:
         await driver.close()
         await end.close()

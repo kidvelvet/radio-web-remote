@@ -18,11 +18,18 @@ Client -> server (JSON):
   {"type": "set_dualwatch", "on": true | false}   (SUB receiver)
   binary 0x03 frames: transmit audio (audio/pcm.py), used only from the TX holder
   {"type": "set_scope", "setting": "mode"|"span"|"edge"|"hold"|"ref"|"speed", "value": ...}
+  {"type": "memories", "bank": "144" | null, "reload": bool}   memory list (any role)
+  {"type": "select_vfo"}
+  {"type": "select_memory_mode"}   MEMO: the last channel picked here, else the radio's own
+  {"type": "select_memory", "bank": "144" | null, "channel": 1..99}
+  {"type": "save_memory", "channel": 1..99, "name": "..." | null}   saves the VFO
 
 Server -> client (JSON):
   {"type": "hello", "conn": ..., "user": {...}, "radio": "<id>"}
   {"type": "state", "state": {...}}        latest radio state, coalesced
   {"type": "error", "code": ..., "message": ...}
+  {"type": "memories", "bank": ..., "channels": [{number, empty, frequency_hz, name, ...}]}
+  {"type": "memory_saved", "channel": {...}}   to every connection on that radio
 
 State updates are coalesced per connection: only the newest state waits to
 be sent, so a fast VFO spin (about 10 frames/s on an IC-7300) cannot build a
@@ -34,6 +41,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
+import dataclasses
 import functools
 import itertools
 import json
@@ -58,7 +66,7 @@ log = logging.getLogger(__name__)
 MAX_MESSAGE = 4096
 DIAG_S = 5.0  # audio diagnostics window
 # Handled as they arrive; everything else queues for the per-connection worker.
-INLINE_MESSAGES = frozenset({"heartbeat", "ptt", "visibility", "audio", "audio_diag"})
+INLINE_MESSAGES = frozenset({"heartbeat", "ptt", "visibility", "audio", "audio_diag", "memories"})
 MAX_PENDING_CONTROLS = 32  # distinct pending controls (repeats of one coalesce)
 PTT_WAITS_FOR_CONTROLS_S = 2.0  # a key waits this long at most for earlier controls
 
@@ -77,7 +85,18 @@ def _coalesce_key(msg: dict[str, Any]) -> str | None:
 
 # These change which band the other controls act on (IC-9700): nothing before
 # one may coalesce with anything after it.
-BARRIERS = frozenset({"set_band", "swap_bands", "set_dualwatch"})
+# A memory or VFO select moves the frequency too.
+BARRIERS = frozenset(
+    {
+        "set_band",
+        "swap_bands",
+        "set_dualwatch",
+        "select_vfo",
+        "select_memory",
+        "select_memory_mode",
+        "save_memory",
+    }
+)
 
 
 class _Controls:
@@ -470,6 +489,9 @@ class Hub:
                     conn.press = asyncio.create_task(self._press(conn, station, msg, wait))
                     conn.press.add_done_callback(functools.partial(self._helper_done, conn))
                     continue
+                if kind == "memories":  # seconds of reads: off this loop and the control queue
+                    self._keep(self._send_memories(conn, station, msg))
+                    continue
                 if kind == "ptt" or (kind == "visibility" and msg.get("hidden") is True):
                     await self._settle_press(conn)  # a release lands after its press
                 await self._handle(conn, station, msg)
@@ -506,6 +528,36 @@ class Hub:
             conn.push({"type": "error", "code": "bad_audio", "message": str(exc)})
             return
         station.audio.tx_from_browser(conn.op.session_id, frame_pcm)
+
+    async def _send_memories(self, conn: _Conn, station: RadioStation, msg: dict[str, Any]) -> None:
+        bank = msg.get("bank")
+        try:
+            if bank is not None and type(bank) is not str:
+                raise ValueError("bank must be text or null")
+            reload = msg.get("reload", False)
+            if not isinstance(reload, bool):
+                raise ValueError("reload must be true or false")
+            channels = await station.memories(bank, reload)
+        except ControlDenied as exc:
+            conn.push({"type": "error", "code": "control_denied", "message": str(exc)})
+        except RadioError as exc:
+            conn.push({"type": "error", "code": "radio", "message": str(exc)})
+        except ValueError as exc:
+            conn.push({"type": "error", "code": "bad_request", "message": str(exc)})
+        else:
+            conn.push(
+                {
+                    "type": "memories",
+                    "bank": bank,
+                    "channels": [dataclasses.asdict(c) for c in channels],
+                }
+            )
+
+    def _memory_saved(self, radio_id: str, channel: Any) -> None:
+        msg = {"type": "memory_saved", "channel": dataclasses.asdict(channel)}
+        for c in self._conns.values():
+            if c.radio_id == radio_id:
+                c.push(msg)
 
     async def _handle(
         self,
@@ -574,6 +626,25 @@ class Hub:
                 if type(name) is not str or name not in checks or not checks[name](value):
                     raise ValueError("bad scope setting")
                 await station.set_scope_setting(op, str(name), value)
+            elif kind == "select_vfo":
+                await station.select_vfo(op)
+            elif kind == "select_memory_mode":
+                await station.select_memory_mode(op)
+            elif kind in ("select_memory", "save_memory"):
+                number = msg.get("channel")
+                if type(number) is not int or not 1 <= number <= 9999:
+                    raise ValueError("channel must be a channel number")
+                if kind == "select_memory":
+                    bank = msg.get("bank")
+                    if bank is not None and type(bank) is not str:
+                        raise ValueError("bank must be text or null")
+                    await station.select_memory(op, bank, number)
+                else:
+                    name = msg.get("name")
+                    if name is not None and type(name) is not str:
+                        raise ValueError("name must be text or null")
+                    saved = await station.save_memory(op, number, name)
+                    self._memory_saved(conn.radio_id, saved)
             elif kind == "visibility":
                 if msg.get("hidden") is True:
                     await tx.client_gone(op.session_id, StopReason.HIDDEN)

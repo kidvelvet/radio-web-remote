@@ -17,9 +17,9 @@ radios ([docs/hardware-test.md](docs/hardware-test.md)).
 
 | Radio | Over USB | Checked on hardware |
 |-------|----------|---------------------|
-| Icom IC-7300 | control, scope, audio, PTT | yes |
-| Icom IC-705 | control, scope, audio, PTT | yes (firmware 1.32) |
-| Icom IC-9700 | control, MAIN/SUB, satellite indicator, scope, audio, PTT | yes (firmware 1.50) |
+| Icom IC-7300 | control, memory channels, split, scope, audio, PTT | yes |
+| Icom IC-705 | control, split/duplex indicator, scope, audio, PTT | yes (firmware 1.32; split indicator not yet) |
+| Icom IC-9700 | control, memory channels, duplex, MAIN/SUB, satellite indicator, scope, audio, PTT | yes (firmware 1.50) |
 
 The core is vendor-neutral; other makers can be added
 ([CONTRIBUTING.md](CONTRIBUTING.md)).
@@ -29,11 +29,17 @@ The core is vendor-neutral; other makers can be added
 - Frequency (type it, step it, drag it, or tap the scope), mode, filter,
   DATA mode, AF and RF gain, squelch, RF power, and S, Po, SWR and ALC meters.
 - Spectrum scope and waterfall in every scope mode the radio documents.
+- VFO or memory: the radio's memory channels by name, tap one to use it,
+  and save the VFO to a channel with a name (IC-7300, IC-9700). Split and
+  repeater shift (DUP+, DUP-) show under the frequency with the transmit
+  frequency, and in FM the tone (T, TSQL or DTCS) with its frequency.
 - Several radios on one computer: a menu at the top of the page switches
   between them, and the page opens on the radio used last. On macOS and
   Linux each radio finds its own audio by USB hub, with no device numbers.
 - Audio both ways in the browser, or on the radio computer's own mic and
-  speaker. Works on iPhone and iPad in Safari and as a home-screen app.
+  speaker. Works on iPhone and iPad in Safari and as a home-screen app; there
+  receive audio plays from the loudspeaker (or a Bluetooth or AirPlay
+  speaker), with the mic opened only while transmitting.
 - **Transmit safety enforced on the server:** unkey on release, closed
   connection, missed heartbeats (2 s), hidden page, and a TX timeout of at
   most 3 minutes; one transmitter at a time; per-user band and power limits

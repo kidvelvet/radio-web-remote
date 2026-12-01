@@ -4,6 +4,13 @@
 // AudioContext and getUserMedia). Browser audio processing (echo
 // cancellation, noise suppression, auto gain) is off unless the user turns it
 // on, because it can distort SSB transmit audio.
+//
+// Mic only while transmitting (micOnlyWhileTx): iOS plays through the
+// earpiece while a page holds the microphone (WebKit bug 218012 and reports
+// there). Then start() asks for the mic once, so the permission prompt comes
+// from the Start audio tap, and lets it go again; micOn() and micOff() open
+// and close it around each transmission, so receive audio plays from the
+// loudspeaker, or a Bluetooth or AirPlay speaker, in between.
 
 const NET_RATE = 16000;
 const HEADER = 12;
@@ -22,11 +29,19 @@ export class BrowserAudio {
     this.capture = null;
     this.txSeq = 0;
     this.diag = null;
+    this.micConstraints = null;
+    this.micSource = null;
+    this.micGen = 0;          // bumped by micOff(): a micOn() still opening closes again
+  }
+
+  // The Audio Session API (Safari 16.4 and later): a hint only, ignored elsewhere.
+  static session(type) {
+    try { if (navigator.audioSession) navigator.audioSession.type = type; } catch { /* fine */ }
   }
 
   get running() { return !!this.ctx; }
 
-  async start({ playback, microphone, processing, volume, micId, speakerId }) {
+  async start({ playback, microphone, processing, volume, micId, speakerId, micOnlyWhileTx = false }) {
     if (!window.isSecureContext || !window.AudioContext) {
       throw new AudioUnavailable("This page is not a secure context. Install the certificate from /setup.");
     }
@@ -36,21 +51,21 @@ export class BrowserAudio {
     // Ask for the microphone first, inside the user gesture.
     let stream = null;
     if (microphone) {
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            ...(micId ? { deviceId: { exact: micId } } : {}),
-            channelCount: 1,
-            echoCancellation: !!processing.echoCancellation,
-            noiseSuppression: !!processing.noiseSuppression,
-            autoGainControl: !!processing.autoGainControl,
-          },
-        });
-      } catch (e) {
-        throw new AudioUnavailable(
-          e && e.name === "NotAllowedError"
-            ? "Microphone permission was denied. Allow it in the browser's site settings."
-            : `Microphone not available: ${e && e.message ? e.message : e}`);
+      this.micConstraints = {
+        audio: {
+          ...(micId ? { deviceId: { exact: micId } } : {}),
+          channelCount: 1,
+          echoCancellation: !!processing.echoCancellation,
+          noiseSuppression: !!processing.noiseSuppression,
+          autoGainControl: !!processing.autoGainControl,
+        },
+      };
+      if (micOnlyWhileTx) BrowserAudio.session("play-and-record");
+      stream = await BrowserAudio.openMic(this.micConstraints);
+      if (micOnlyWhileTx) {  // permission asked now, from the tap; opened again for each TX
+        stream.getTracks().forEach((t) => t.stop());
+        stream = null;
+        BrowserAudio.session("playback");
       }
     }
     this.mic = stream;  // now, so stop() can release it if anything below fails
@@ -71,13 +86,61 @@ export class BrowserAudio {
     }
     // tools/bench_audio.py measures round-trip latency at this point.
     if (new URLSearchParams(location.search).has("bench")) window.rwrBench = { ctx, out: this.gain };
-    if (stream) {
-      const src = new MediaStreamAudioSourceNode(ctx, { mediaStream: stream });
+    if (microphone) {
       this.capture = new AudioWorkletNode(ctx, "mic-capture", { numberOfOutputs: 1 });
       this.capture.port.onmessage = (ev) => this.onMicFrame?.(ev.data.pcm, ev.data.peak);
       // Keep the capture node pulled by the graph without sending the mic to the speakers.
       const mute = new GainNode(ctx, { gain: 0 });
-      src.connect(this.capture).connect(mute).connect(ctx.destination);
+      this.capture.connect(mute).connect(ctx.destination);
+      if (stream) this.attachMic(stream);
+    }
+  }
+
+  static async openMic(constraints) {
+    try {
+      return await navigator.mediaDevices.getUserMedia(constraints);
+    } catch (e) {
+      throw new AudioUnavailable(
+        e && e.name === "NotAllowedError"
+          ? "Microphone permission was denied. Allow it in the browser's site settings."
+          : `Microphone not available: ${e && e.message ? e.message : e}`);
+    }
+  }
+
+  attachMic(stream) {
+    this.mic = stream;
+    this.micSource = new MediaStreamAudioSourceNode(this.ctx, { mediaStream: stream });
+    this.micSource.connect(this.capture);
+  }
+
+  get micOpen() { return !!this.mic; }
+
+  // Open the microphone for a transmission (mic-only-while-transmitting mode).
+  // Resolves false if micOff() came first or audio stopped meanwhile.
+  async micOn() {
+    if (!this.ctx || !this.capture || !this.micConstraints) return false;
+    if (this.mic) return true;
+    const gen = this.micGen;
+    BrowserAudio.session("play-and-record");
+    const stream = await BrowserAudio.openMic(this.micConstraints);
+    if (gen !== this.micGen || !this.ctx || this.mic) {  // released (or stopped) while it opened
+      stream.getTracks().forEach((t) => t.stop());
+      return false;
+    }
+    this.attachMic(stream);
+    await this.ctx.resume().catch(() => {});  // iOS can suspend the context on a route change
+    return true;
+  }
+
+  micOff() {
+    this.micGen++;
+    this.micSource?.disconnect();
+    this.micSource = null;
+    this.mic?.getTracks().forEach((t) => t.stop());
+    this.mic = null;
+    if (this.ctx) {
+      BrowserAudio.session("playback");
+      this.ctx.resume().catch(() => {});
     }
   }
 
@@ -85,10 +148,13 @@ export class BrowserAudio {
     if (this.lagTimer) clearInterval(this.lagTimer);
     this.lagTimer = null;
     this.diag = null;
+    this.micGen++;
     this.mic?.getTracks().forEach((t) => t.stop());
     this.mic = null;
+    this.micSource = null;
     if (this.ctx) await this.ctx.close().catch(() => {});
     this.ctx = this.player = this.gain = this.capture = null;
+    BrowserAudio.session("auto");
   }
 
   setVolume(v) { if (this.gain) this.gain.gain.value = v; }
@@ -171,4 +237,10 @@ export async function listDevices() {
 
 export function canPickSpeaker() {
   return typeof AudioContext !== "undefined" && typeof AudioContext.prototype.setSinkId === "function";
+}
+
+// iPhone and iPad (iPadOS reports itself as a Mac with touch).
+export function isIos() {
+  return /iPhone|iPad|iPod/.test(navigator.userAgent)
+    || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 }

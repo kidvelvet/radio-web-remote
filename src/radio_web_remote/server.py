@@ -18,7 +18,7 @@ from radio_web_remote.radios.icom import MODELS
 from radio_web_remote.security.audit import AuditLog
 from radio_web_remote.security.tls import TlsFiles, ensure_certificates
 from radio_web_remote.security.users import UserStore
-from radio_web_remote.sim.icom import IcomSimulator, loopback_transport
+from radio_web_remote.sim.icom import IcomSimulator, add_demo_memories, loopback_transport
 from radio_web_remote.station.radio_station import RadioStation
 from radio_web_remote.transport.base import ByteTransport
 from radio_web_remote.web.app import create_app
@@ -112,6 +112,7 @@ def build_runtime(cfg: Config, data_dir: Path, simulate: bool = False) -> Runtim
             if model is None:
                 raise ValueError(f"no simulator for driver {rc.driver!r}")
             sim = IcomSimulator(model)
+            add_demo_memories(sim)
 
             def factory(sim: IcomSimulator = sim) -> ByteTransport:
                 return _sim_factory(sim)

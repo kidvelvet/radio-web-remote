@@ -23,8 +23,14 @@ import time
 from dataclasses import dataclass, field
 
 from radio_web_remote.protocols.civ import commands as cmd
+from radio_web_remote.protocols.civ import memory as mem
 from radio_web_remote.protocols.civ import scope as scope_civ
-from radio_web_remote.protocols.civ.bcd import BcdError, decode_frequency, encode_frequency
+from radio_web_remote.protocols.civ.bcd import (
+    BcdError,
+    decode_frequency,
+    encode_bcd_le,
+    encode_frequency,
+)
 from radio_web_remote.protocols.civ.commands import CivCommand
 from radio_web_remote.protocols.civ.frame import NG, OK, Frame, FrameParser, encode_frame
 from radio_web_remote.radios.base import Mode, ScopeLine
@@ -65,6 +71,24 @@ class SimState:
     tx_meters: dict[int, int] = field(
         default_factory=lambda: {0x11: 150, 0x12: 30, 0x13: 40}  # Po SWR ALC while keyed
     )
+    split_code: int = 0x00  # 0F: 00 off, 01 split, 11 DUP-, 12 DUP+ (codes of the model table)
+    # Memory channels, as the bytes 1A 00 answers after the address (select
+    # byte, data, name); missing = empty. Keyed by (bank code or None, channel).
+    memories: dict[tuple[int | None, int], bytes] = field(default_factory=dict)
+    memory_mode: bool = False
+    memory_channel: int = 1  # set by 08 + channel, in either mode
+    # The VFO (freq, mode, filter, split code, split TX) while in memory mode.
+    vfo: dict[str, object] | None = None
+    # 16 42 repeater tone, 16 43 TSQL, 16 4B DTCS (00/01); 1B 00 / 01 / 02 data.
+    tone_flags: dict[int, int] = field(default_factory=lambda: {0x42: 0, 0x43: 0, 0x4B: 0})
+    tone_data: dict[int, bytes] = field(
+        default_factory=lambda: {
+            0x00: b"\x00\x08\x85",
+            0x01: b"\x00\x08\x85",
+            0x02: b"\x00\x00\x23",
+        }
+    )
+    blank: bool = False  # memory mode on an empty channel: 03 answers 03 FF (hardware)
 
 
 @dataclass
@@ -267,6 +291,160 @@ class IcomSimulator:
                 return ng
         return None
 
+    # -- memory channels (seen on IC-7300 and IC-9700 hardware, 2026-11-30) ---
+    def memory_body(
+        self,
+        hz: int,
+        mode_code: int,
+        filter_code: int,
+        name: str = "",
+        split_tx_hz: int | None = None,
+        duplex: int = 0,
+        tone: int = 0,
+        offset_hz: int = 0,
+        tone_hz: float = 88.5,
+        tsql_hz: float = 88.5,
+    ) -> bytes:
+        """Contents as the model's layout stores them (test hook and 09)."""
+        spec = self.model.memory
+        assert spec is not None
+        lay = spec.layout
+
+        def block(freq: int) -> bytearray:
+            b = bytearray(lay.block_length)
+            b[0:7] = encode_frequency(freq) + bytes([mode_code, filter_code])
+            if lay.data_tone_byte is not None:
+                b[lay.data_tone_byte] = tone
+            if lay.duplex_tone_byte is not None:
+                b[lay.duplex_tone_byte] = (duplex << 4) | tone
+            if lay.duplex_offset_byte is not None:
+                o = lay.duplex_offset_byte
+                b[o : o + 3] = encode_bcd_le(offset_hz // 100, 3)
+            if lay.tone_freq_byte is not None:
+                o = lay.tone_freq_byte
+                b[o : o + 6] = _tone_bytes(tone_hz) + _tone_bytes(tsql_hz)
+            if lay.dtcs_byte is not None:
+                b[lay.dtcs_byte : lay.dtcs_byte + 3] = b"\x00\x00\x23"
+            return b
+
+        select = 0x10 if split_tx_hz is not None and lay.split_in_select else 0x00
+        blocks = block(hz) + b"".join(
+            block(split_tx_hz if split_tx_hz is not None else hz) for _ in range(lay.blocks - 1)
+        )
+        return bytes([select]) + bytes(blocks) + name.ljust(lay.name_length).encode("ascii")
+
+    def _bank_code(self) -> int | None:
+        spec = self.model.memory
+        if spec is None or not spec.layout.banks:
+            return None
+        vfo_hz = self.state.vfo.get("frequency_hz") if self.state.vfo else None
+        hz = vfo_hz if isinstance(vfo_hz, int) else self.state.frequency_hz
+        bank = spec.layout.bank_for(hz)
+        return bank.code if bank else spec.layout.banks[0].code
+
+    def _load_channel(self) -> None:
+        st = self.state
+        body = st.memories.get((self._bank_code(), st.memory_channel))
+        st.blank = body is None
+        if body is None:
+            return
+        lay = self.model.memory.layout if self.model.memory else None
+        assert lay is not None
+        st.frequency_hz = decode_frequency(body[1:6])
+        st.mode_code, st.filter_code = body[6], body[7]
+        # On the radio, 0F and 1C 03 then report the channel's split or shift
+        # (H7300-19: split ON and TX 29.580 on a 10 m repeater channel).
+        st.split_code, st.split_tx_hz = 0x00, None
+        block = body[1 : 1 + lay.block_length]
+        if lay.split_in_select and body[0] >> 4 == 1:
+            st.split_code = 0x01
+            st.split_tx_hz = decode_frequency(body[1 + lay.block_length : 6 + lay.block_length])
+        tone = None
+        if lay.data_tone_byte is not None:
+            tone = block[lay.data_tone_byte] & 0x0F
+        if lay.duplex_tone_byte is not None:
+            tone = block[lay.duplex_tone_byte] & 0x0F
+        if tone is not None:  # the channel's tone setting becomes the radio's
+            st.tone_flags = {0x42: int(tone == 1), 0x43: int(tone == 2), 0x4B: int(tone == 3)}
+        if lay.tone_freq_byte is not None:
+            o = lay.tone_freq_byte
+            st.tone_data = {**st.tone_data, 0x00: block[o : o + 3], 0x01: block[o + 3 : o + 6]}
+        if lay.duplex_tone_byte is not None and lay.duplex_offset_byte is not None:
+            duplex = block[lay.duplex_tone_byte] >> 4
+            o = lay.duplex_offset_byte
+            offset = int(block[o : o + 3][::-1].hex()) * 100
+            if duplex in (1, 2):
+                st.split_code = 0x10 + duplex
+                st.split_tx_hz = st.frequency_hz + (offset if duplex == 2 else -offset)
+
+    def _handle_memory(self, p: bytes) -> bytes | None:
+        """07, 08, 09 and 1A 00; None if not one of these."""
+        st, ok, ng = self.state, bytes([OK]), bytes([NG])
+        spec = self.model.memory
+        if spec is None:
+            return None
+        lay = spec.layout
+        if p == CivCommand.VFO_MODE.prefix:
+            if st.memory_mode and st.vfo is not None:
+                for name, value in st.vfo.items():
+                    setattr(st, name, value)
+            st.memory_mode, st.vfo, st.blank = False, None, False
+            return ok
+        if p == CivCommand.MEMORY_MODE.prefix:
+            if not st.memory_mode:
+                st.vfo = {name: getattr(st, name) for name in _VFO_FIELDS}
+            st.memory_mode = True
+            self._load_channel()
+            return ok
+        if p[:1] == b"\x08" and len(p) == 3:
+            try:
+                number = int(p[1:].hex())
+            except ValueError:
+                return ng
+            if not 1 <= number <= lay.channels:
+                return ng
+            st.memory_channel = number
+            if st.memory_mode:
+                self._load_channel()
+            return ok  # in VFO mode the radio stays in VFO mode (hardware)
+        if p == CivCommand.MEMORY_WRITE.prefix:
+            f = st.tone_flags
+            tone = 3 if f.get(0x4B) else 2 if f.get(0x43) else 1 if f.get(0x42) else 0
+            st.memories[(self._bank_code(), st.memory_channel)] = self.memory_body(
+                st.frequency_hz,
+                st.mode_code,
+                st.filter_code,
+                tone=tone,
+                tone_hz=int(st.tone_data[0x00].hex()) / 10,
+                tsql_hz=int(st.tone_data[0x01].hex()) / 10,
+            )
+            return ok
+        if p.startswith(CivCommand.MEMORY_CONTENTS.prefix):
+            head = 2 + (1 if lay.banks else 0)
+            if len(p) < head + 2:
+                return ng
+            bank = p[2] if lay.banks else None
+            if lay.banks and bank not in {b.code for b in lay.banks}:
+                return ng
+            try:
+                number = int(p[head : head + 2].hex())
+            except ValueError:
+                return ng
+            if not 1 <= number <= lay.channels:
+                return ng
+            data = p[head + 2 :]
+            if not data:
+                body = st.memories.get((bank, number))
+                return p + (body if body is not None else bytes([mem.EMPTY]))
+            if data == bytes([mem.EMPTY]):
+                st.memories.pop((bank, number), None)
+                return ok
+            if len(data) != 1 + lay.blocks * lay.block_length + lay.name_length:
+                return ng
+            st.memories[(bank, number)] = bytes(data)
+            return ok
+        return None
+
     def reported_tx(self, now: float | None = None) -> bool:
         """TX state as the radio would report it: still TX until the release delay passes."""
         if self.state.transmitting:
@@ -285,6 +463,43 @@ class IcomSimulator:
             band_reply = self._handle_bands(p)
             if band_reply is not None:
                 return band_reply
+        if m.supports(CivCommand.MEMORY_CONTENTS):
+            memory_reply = self._handle_memory(p)
+            if memory_reply is not None:
+                return memory_reply
+        if p[:1] == b"\x16" and p[1:2] in (b"\x42", b"\x43", b"\x4b"):
+            command = {0x42: CivCommand.REPEATER_TONE, 0x43: CivCommand.TONE_SQUELCH}.get(
+                p[1], CivCommand.DTCS
+            )
+            if not m.supports(command):
+                return ng
+            if len(p) == 2:
+                return p + bytes([self.state.tone_flags[p[1]]])
+            if len(p) == 3 and p[2] in (0, 1):
+                self.state.tone_flags[p[1]] = p[2]
+                return ok
+            return ng
+        if p[:1] == b"\x1b" and p[1:2] in (b"\x00", b"\x01", b"\x02"):
+            command = (
+                CivCommand.TONE_FREQUENCY,
+                CivCommand.TSQL_FREQUENCY,
+                CivCommand.DTCS_CODE,
+            )[p[1]]
+            if not m.supports(command):
+                return ng
+            if len(p) == 2:
+                return p + self.state.tone_data[p[1]]
+            if len(p) == 5:
+                self.state.tone_data[p[1]] = bytes(p[2:])
+                return ok
+            return ng
+        if p[:1] == b"\x0f" and m.supports(CivCommand.SPLIT):
+            if len(p) == 1:
+                return p + bytes([self.state.split_code])
+            if len(p) == 2 and p[1] in (0x00, 0x01):
+                self.state.split_code = p[1]
+                return ok
+            return ng
 
         level_cmds = {c.prefix: c for c in LEVEL_COMMANDS.values() if m.supports(c)}
         meter_cmds = {c.prefix: c for c in METER_COMMANDS.values() if m.supports(c)}
@@ -317,6 +532,8 @@ class IcomSimulator:
             return ng
 
         if p == cmd.read_frequency() and m.supports(CivCommand.READ_FREQUENCY):
+            if self.state.blank:
+                return b"\x03\xff"  # an empty memory channel (hardware, both radios)
             return b"\x03" + encode_frequency(self.state.frequency_hz)
         if p[:1] == b"\x05" and m.supports(CivCommand.SET_FREQUENCY):
             try:
@@ -361,6 +578,46 @@ class IcomSimulator:
                 return ok
             return ng
         return ng
+
+
+def add_demo_memories(sim: IcomSimulator) -> None:
+    """A few made-up channels, so `serve --simulate` has a memory list to show."""
+    spec = sim.model.memory
+    if spec is None:
+        return
+    st = sim.state
+    if not spec.layout.banks:  # IC-7300: HF, plus a 10 m repeater (split, as the radio stores it)
+        st.memories[(None, 1)] = sim.memory_body(7_200_000, 0x00, 0x02, "SIM NET")
+        st.memories[(None, 2)] = sim.memory_body(
+            29_620_000, 0x05, 0x01, "SIM RPT", split_tx_hz=29_520_000, tone=1, tone_hz=162.2
+        )
+        st.memories[(None, 3)] = sim.memory_body(14_074_000, 0x01, 0x01, "FT8 20M")
+        return
+    vhf, uhf = spec.layout.banks[0].code, spec.layout.banks[1].code
+    st.memories[(vhf, 1)] = sim.memory_body(
+        146_940_000, 0x05, 0x01, "SIM RPT", duplex=1, tone=1, offset_hz=600_000, tone_hz=100.0
+    )
+    st.memories[(vhf, 2)] = sim.memory_body(146_520_000, 0x05, 0x01, "SIM SIMPLEX")
+    st.memories[(uhf, 1)] = sim.memory_body(
+        442_100_000, 0x05, 0x01, "SIM UHF RPT", duplex=2, tone=2, offset_hz=5_000_000, tsql_hz=127.3
+    )
+
+
+# What memory mode leaves behind and VFO mode restores.
+_VFO_FIELDS = (
+    "frequency_hz",
+    "mode_code",
+    "filter_code",
+    "split_code",
+    "split_tx_hz",
+    "tone_flags",
+    "tone_data",
+)
+
+
+def _tone_bytes(hz: float) -> bytes:
+    """88.5 Hz as 00 08 85."""
+    return bytes.fromhex(f"{round(hz * 10):06d}")
 
 
 # Where a model's simulator starts, when SimState's HF default makes no sense.

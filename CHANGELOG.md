@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Memory channels (IC-7300, IC-9700): a Memory panel lists the radio's
+  channels with names, frequency, mode, split or repeater shift and tone;
+  tap one to use it, VFO to go back, and save the VFO to a channel with a
+  name (asking before replacing one). Saving copies everything the VFO
+  holds, tones and repeater shift included. On the IC-9700 the list is the
+  one for the band the frequency is in. Radios cannot report VFO or memory
+  mode, so the page shows the channel it selected while the radio stays on it.
+- Split and repeater shift: SPLIT, DUP+ or DUP- under the frequency with
+  the transmit frequency (and the offset), on all three radios.
+- Tones (IC-7300, IC-9700): in FM the page shows T or TSQL with its
+  frequency, or DTCS with its code, under the frequency and on each memory
+  channel.
+- VFO and MEMO buttons show the mode set from the page. MEMO goes back to
+  the channel last picked (or the radio's own); List shows the channels.
+- iPhone and iPad: a Loudspeaker setting, on by default there, opens the
+  microphone only while transmitting, so receive audio plays from the
+  loudspeaker, or a Bluetooth or AirPlay speaker picked in Control Center,
+  instead of the earpiece.
+
+### Changed
+
+- The IC-7300's transmit limit check reads the radio's transmit frequency
+  (`1C 03`, now in its table from Icom's own manual), so split cannot
+  transmit outside a user's bands; before, it checked the displayed frequency.
+- A radio left on an empty memory channel answers every frequency read
+  with a blank; the log says so once, not every second.
+
 ## 0.1.2 (2026-11-14)
 
 Found while testing two radios (IC-7300 and IC-9700) on one Mac.

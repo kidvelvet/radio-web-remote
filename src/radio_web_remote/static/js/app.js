@@ -4,7 +4,7 @@
 // fast paths only: it releases PTT on pointer up, key up, window blur, page
 // hidden and page hide, and sends heartbeats while connected.
 
-import { AudioUnavailable, BrowserAudio, canPickSpeaker, isRadioCodec, listDevices } from "./audio.js";
+import { AudioUnavailable, BrowserAudio, canPickSpeaker, isIos, isRadioCodec, listDevices } from "./audio.js";
 import { Scope } from "./scope.js";
 
 const $ = (id) => document.getElementById(id);
@@ -52,6 +52,7 @@ const app = {
   pendingHz: null, lastSent: 0, sendTimer: null, wakeLock: null,
   scope: null, scopeOn: false,
   audio: null, audioMode: null, rxStats: null, txLevel: null,
+  mem: { open: false, bank: undefined, channels: null, loading: false, picked: false },
 };
 
 // ---------- formatting ----------
@@ -113,6 +114,8 @@ function connect() {
     if (msg.type === "hello") onHello(msg);
     else if (msg.type === "state") render(msg.state);
     else if (msg.type === "error") onError(msg);
+    else if (msg.type === "memories") onMemories(msg);
+    else if (msg.type === "memory_saved") onMemorySaved(msg.channel);
     else if (msg.type === "tx_level") { app.txLevel = msg.peak_dbfs; if (app.state) renderTx(app.state); }
   };
   ws.onclose = (ev) => {
@@ -177,6 +180,7 @@ function switchRadio(id) {
   // script cached from an older version) must not leave the old radio connected.
   showMsg("");
   app.scope?.clear();
+  resetMemories();
 }
 
 function setLink(state) {
@@ -194,6 +198,7 @@ function onHello(msg) {
   if (app.scopeOn) send({ type: "scope", on: true });  // resubscribe after a reconnect
   if (app.audioMode) send({ type: "audio", mode: app.audioMode });
   if (!msg.may_transmit) $("ptthint").textContent = "Your account can listen but not transmit.";
+  app.mem.bank = undefined;  // after a reconnect: an open list is read again
 }
 function stopHeartbeat() { if (app.heartbeat) clearInterval(app.heartbeat); app.heartbeat = null; }
 
@@ -202,6 +207,10 @@ function onError(msg) {
   if (["control_denied", "radio", "bad_request"].includes(msg.code) && app.pendingHz != null) {
     app.pendingHz = null;
     if (app.state) render(app.state);
+  }
+  if (app.mem.loading && ["control_denied", "radio", "bad_request"].includes(msg.code)) {
+    app.mem.loading = false;
+    setText("mem-status", "Could not read the channels. Try Reload.");
   }
   if (["held_by_other", "not_permitted", "out_of_limits", "release_first", "radio_error"].includes(msg.code)) {
     // A late refusal of an earlier press must not drop a newer one the server keyed.
@@ -271,6 +280,8 @@ function render(s) {
   if (s.audio && !s.audio.available && app.audioMode) {
     $("au-status").textContent = `Radio audio is not available: ${s.audio.error || "unknown"}`;
   }
+  renderSplit(s);
+  renderMemory(s);
   renderScopeSettings(s.scope, s);
   const listener = app.hello && !app.hello.may_transmit && app.hello.user.role === "listener";
   document.querySelectorAll("#scope-controls select, #sc-hold").forEach((el) => { el.disabled = !!listener; });
@@ -290,7 +301,8 @@ function renderTx(s) {
     setText("txlevel", "");
   } else if (tx.transmitting && mine) {
     bar.dataset.state = tx.keyed ? "tx" : "pending";
-    const lvl = app.txLevel != null && app.txLevel > -120 ? `audio ${Math.round(app.txLevel)} dBFS` : "";
+    const lvl = app.micWaiting ? "mic starting"
+      : app.txLevel != null && app.txLevel > -120 ? `audio ${Math.round(app.txLevel)} dBFS` : "";
     setText("txtext", tx.keyed ? `ON AIR  ${tx.holder}` : "Keying...");
     setText("txlevel", tx.keyed ? lvl : "");
   } else if (tx.transmitting) {
@@ -332,6 +344,200 @@ function buildModes(modes) {
   }
 }
 
+// ---------- split / repeater shift ----------
+const SPLIT_TEXT = { split: "SPLIT", "dup-": "DUP\u2212", "dup+": "DUP+", rps: "RPS" };
+function fmtOffset(hz) {
+  const khz = Math.abs(hz) / 1000;
+  return khz >= 1000 ? `${+(khz / 1000).toFixed(3)} MHz` : `${+khz.toFixed(1)} kHz`;
+}
+function renderSplit(s) {
+  const on = !!s.split && s.split !== "off";
+  const mem = s.memory && s.memory.number ? s.memory : null;
+  $("splitrow").classList.toggle("hidden", !on && !mem);
+  $("split-tag").classList.toggle("hidden", !on);
+  setText("split-tag", SPLIT_TEXT[s.split] || "");
+  const tx = on ? s.tx_frequency_hz : null;
+  $("split-txwrap").classList.toggle("hidden", tx == null);
+  let txText = tx == null ? "" : fmtHz(tx);
+  if (tx != null && s.frequency_hz != null && tx !== s.frequency_hz && s.split !== "split") {
+    txText += ` (${tx > s.frequency_hz ? "+" : "\u2212"}${fmtOffset(tx - s.frequency_hz)})`;
+  }
+  setText("split-tx", txText);
+  const tone = toneText(s.tone);
+  $("tone-tag").classList.toggle("hidden", !tone);
+  setText("tone-tag", tone);
+  if (tone) $("splitrow").classList.remove("hidden");
+  $("mem-tag").classList.toggle("hidden", !mem);
+  setText("mem-tag", mem ? `M${mem.number}${mem.name ? ` ${mem.name}` : ""}` : "");
+}
+
+// "T 100.0", "TSQL 88.5", "DTCS 023"; "" for no tone.
+function toneText(t) {
+  if (!t || !t.mode || t.mode === "off") return "";
+  if (t.mode === "dtcs") return t.code ? `DTCS ${t.code}` : "DTCS";
+  const name = t.mode === "tsql" ? "TSQL" : "T";
+  return t.hz != null ? `${name} ${t.hz.toFixed(1)}` : name;
+}
+
+// ---------- memory channels ----------
+// The radio cannot say whether it is in VFO or memory mode: the page shows
+// the channel it selected (state.memory) while the radio stays on it.
+function memBank(s) { return (s.memory_banks || []).length ? s.memory_bank : null; }
+function mayControl() { return !!app.hello && app.hello.user.role !== "listener"; }
+
+function resetMemories() {
+  app.mem.bank = undefined;
+  app.mem.channels = null;
+  app.mem.loading = false;
+  app.mem.picked = false;
+  $("mem-list").replaceChildren();
+  setText("mem-status", "");
+}
+
+function renderMemory(s) {
+  if (!(s.features || []).includes("memory")) return;
+  const bank = memBank(s);
+  setText("mem-bank", bank ? `${bank} MHz band` : "");
+  if (app.mem.open && bank !== app.mem.bank) loadMemories(false);  // tuned to another band
+  const busy = !s.connected || !!(s.tx && s.tx.transmitting) || !mayControl();
+  $("mem-vfo").disabled = busy;
+  $("mem-memo").disabled = busy;
+  $("mem-vfo").setAttribute("aria-pressed", String(s.vfo_mode === "vfo"));
+  $("mem-memo").setAttribute("aria-pressed", String(s.vfo_mode === "memory"));
+  $("mem-unknown").classList.toggle("hidden", !!s.vfo_mode || !mayControl());
+  $("mem-save").querySelector("button").disabled = busy;
+  $("mem-name").maxLength = s.memory_name_length || 16;
+  if (app.mem.channels) markCurrentMem();
+  else if ($("mem-ch").options.length !== (s.memory_channels || 0)) buildMemChoices();
+}
+
+function loadMemories(reload) {
+  const s = app.state;
+  if (!s) return;
+  if (memBank(s) !== app.mem.bank) app.mem.picked = false;  // another band's channels
+  app.mem.bank = memBank(s);
+  app.mem.channels = null;
+  app.mem.loading = true;
+  $("mem-list").replaceChildren();
+  setText("mem-status", "Reading the channels from the radio...");
+  send({ type: "memories", bank: app.mem.bank, reload });
+}
+
+function onMemories(msg) {
+  if (msg.bank !== app.mem.bank) return;  // the answer for a band since left
+  app.mem.channels = msg.channels;
+  app.mem.loading = false;
+  buildMemList();
+  buildMemChoices();
+}
+
+function onMemorySaved(ch) {
+  if (!app.mem.channels || ch.bank !== app.mem.bank) return;
+  app.mem.channels[ch.number - 1] = ch;
+  buildMemList();
+  buildMemChoices(ch.number);
+}
+
+function memTags(c) {
+  const tags = [];
+  if (c.split) tags.push("SPLIT");
+  if (c.duplex && c.duplex !== "off") tags.push(SPLIT_TEXT[c.duplex] || c.duplex);
+  const tone = toneText({ mode: c.tone, hz: c.tone_hz, code: c.dtcs_code });
+  if (tone) tags.push(tone);
+  return tags;
+}
+
+function buildMemList() {
+  const used = app.mem.channels.filter((c) => !c.empty);
+  setText("mem-status", used.length
+    ? `${used.length} of ${app.mem.channels.length} channels in use. Tap one to use it.`
+    : "No channels stored yet.");
+  $("mem-list").replaceChildren(...used.map((c) => {
+    const span = (cls, text) => {
+      const e = document.createElement("span");
+      e.className = cls;
+      e.textContent = text;
+      return e;
+    };
+    const b = document.createElement("button");
+    b.type = "button";
+    b.dataset.ch = String(c.number);
+    const tags = span("tags", "");
+    tags.append(...memTags(c).map((t) => span("tag dim", t)));
+    let what = `${fmtHz(c.frequency_hz)} ${c.mode || "?"}${c.data_mode ? "-D" : ""}`;
+    if (c.tx_frequency_hz != null && c.tx_frequency_hz !== c.frequency_hz) what += `, TX ${fmtHz(c.tx_frequency_hz)}`;
+    b.append(span("num", String(c.number)), span("name", c.name || "(no name)"), tags, span("what", what));
+    b.addEventListener("click", () => send({ type: "select_memory", bank: app.mem.bank, channel: c.number }));
+    const li = document.createElement("li");
+    li.append(b);
+    return li;
+  }));
+  markCurrentMem();
+}
+
+function markCurrentMem() {
+  const m = app.state?.memory || {};
+  document.querySelectorAll("#mem-list button").forEach((b) => {
+    b.setAttribute("aria-current", String(Number(b.dataset.ch) === m.number && m.bank === app.mem.bank));
+    b.disabled = !mayControl();
+  });
+}
+
+function buildMemChoices(keep) {
+  const sel = $("mem-ch");
+  const n = app.state?.memory_channels || 0;
+  const chans = app.mem.channels;
+  const prev = keep ?? Number(sel.value || 0);
+  sel.replaceChildren(...Array.from({ length: n }, (_, i) => {
+    const c = chans?.[i];
+    const label = !c ? String(i + 1) : c.empty ? `${i + 1} (empty)` : `${i + 1} ${c.name || fmtHz(c.frequency_hz)}`;
+    return new Option(label, String(i + 1));
+  }));
+  const firstEmpty = chans?.find((c) => c.empty)?.number;
+  // Until the user picks a channel, offer the first empty one.
+  const pick = keep ?? (app.mem.picked && prev && prev <= n ? prev : firstEmpty || 1);
+  if (n) sel.value = String(pick);
+  fillMemName();
+}
+
+function fillMemName() {
+  const c = app.mem.channels?.[Number($("mem-ch").value) - 1];
+  $("mem-name").value = c && !c.empty ? c.name : "";
+}
+
+function wireMemory() {
+  const showList = (open) => {
+    app.mem.open = open;
+    $("mem-show").setAttribute("aria-expanded", String(open));
+    $("mem-body").classList.toggle("hidden", !open);
+    if (open && app.state && (!app.mem.channels || memBank(app.state) !== app.mem.bank)) loadMemories(false);
+  };
+  $("mem-show").addEventListener("click", () => showList(!app.mem.open));
+  // MEMO: memory mode, on the channel last picked here (else the radio's own), with the list.
+  $("mem-memo").addEventListener("click", () => {
+    send({ type: "select_memory_mode" });
+    if (!app.mem.open) showList(true);
+  });
+  $("mem-reload").addEventListener("click", () => loadMemories(true));
+  $("mem-vfo").addEventListener("click", () => send({ type: "select_vfo" }));
+  $("mem-ch").addEventListener("change", () => { app.mem.picked = true; fillMemName(); });
+  $("mem-save").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const ch = Number($("mem-ch").value);
+    const name = $("mem-name").value.trimEnd();
+    const max = app.state?.memory_name_length || 0;
+    if (!ch) return;
+    if (name.length > max) { showMsg(`Memory names are at most ${max} characters.`); return; }
+    if (!/^[\x20-\x7e]*$/.test(name)) { showMsg("Memory names can use letters, digits, spaces and common symbols."); return; }
+    const c = app.mem.channels?.[ch - 1];
+    const ask = !c ? `Save the VFO to memory ${ch}? Anything stored there is replaced.`
+      : !c.empty ? `Replace memory ${ch}${c.name ? ` (${c.name})` : ""} with the VFO?` : null;
+    if (ask && !confirm(ask)) return;
+    showMsg("");
+    send({ type: "save_memory", channel: ch, name });
+  });
+}
+
 // ---------- PTT ----------
 function localPtt(down) {
   app.ptt = down;
@@ -363,6 +569,7 @@ function setPtt(down) {
   }
   app.pressed = down;
   localPtt(down);
+  micForPtt(down);
   if (down) {
     app.onAir = false;
     app.staleSince = app.state?.tx?.transmitting ? app.state.tx.since : null;
@@ -419,6 +626,27 @@ function wirePtt() {
     else requestWakeLock();
   });
   window.addEventListener("pagehide", () => { setPtt(false); send({ type: "visibility", hidden: true }); });
+}
+
+// Mic only while transmitting: open it with the press, close it with the release.
+function loudMode() { return !!app.audio && app.audioMode === "remote" && app.audio.loud; }
+function micForPtt(down) {
+  if (!loudMode()) return;
+  if (!down) {
+    app.micWaiting = false;
+    app.audio.micOff();
+    $("au-mic").value = -60;
+    $("au-mic-t").textContent = "-";
+    return;
+  }
+  app.micWaiting = true;
+  app.audio.micOn()
+    .then((opened) => { if (opened && app.ptt) app.micWaiting = false; if (app.state) renderTx(app.state); })
+    .catch((e) => {
+      app.micWaiting = false;
+      showMsg(e instanceof AudioUnavailable ? e.message : `Microphone failed: ${e && e.message ? e.message : e}`);
+      setPtt(false);
+    });
 }
 
 // ---------- tuning ----------
@@ -677,7 +905,9 @@ async function startAudio() {
         volume: Number($("au-vol").value) / 100,
         micId: $("au-mic-dev").value || null,
         speakerId: $("au-spk-dev").value || null,
+        micOnlyWhileTx: mode === "remote" && $("au-loud").checked,
       });
+      app.audio.loud = mode === "remote" && $("au-loud").checked;
       await fillDevices();  // labels are only visible after mic permission
     }
     app.audioMode = mode;
@@ -762,6 +992,17 @@ async function fillDevices() {
 
 function wireAudio() {
   $("au-spk-wrap").classList.toggle("hidden", !canPickSpeaker());
+  // On by default on iPhone and iPad, where the earpiece problem is; remembered.
+  const loud = recall("rwr.audio.loud");
+  $("au-loud").checked = loud ? loud === "1" : isIos();
+  $("au-loud").addEventListener("change", () => {
+    const on = $("au-loud").checked;
+    remember("rwr.audio.loud", on ? "1" : "0");
+    if (!app.audio || app.audioMode !== "remote") return;  // applies when audio starts
+    app.audio.loud = on;
+    if (on && !app.ptt) app.audio.micOff();  // close it now; PTT opens it
+    else if (!on) app.audio.micOn().catch((e) => showMsg(e.message || String(e)));
+  });
   $("au-mic-dev").addEventListener("change", () => remember("rwr.audio.mic", $("au-mic-dev").value));
   $("au-spk-dev").addEventListener("change", () => remember("rwr.audio.speaker", $("au-spk-dev").value));
   fillDevices().catch(() => {});
@@ -818,6 +1059,7 @@ async function boot() {
   wireTuning();
   wireControls();
   wireScope();
+  wireMemory();
   wireAudio();
   document.addEventListener("pointerdown", requestWakeLock, { once: true });
   connect();

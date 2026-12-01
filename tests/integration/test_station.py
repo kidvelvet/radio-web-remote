@@ -407,3 +407,228 @@ async def test_scope_output_turned_off_after_reconnect_with_no_viewers(bench):
     await bench.station.set_scope_demand(False)  # the last viewer left meanwhile
     await wait_for(lambda: bench.station.state.connected and len(bench.links) > links)
     await wait_for(lambda: not bench.sim.state.scope_output)
+
+
+# -- split / duplex and memory channels (H7300-19, H9700-11) ---------------
+
+
+async def test_split_shows_with_the_tx_frequency(bench):
+    st, sim = bench.station, bench.sim
+    await wait_for(lambda: st.state.split == "off")
+    assert st.state.tx_frequency_hz is None
+    sim.state.split_code, sim.state.split_tx_hz = 0x01, 14_210_000
+    await wait_for(lambda: st.state.split == "split" and st.state.tx_frequency_hz == 14_210_000)
+    sim.state.split_code, sim.state.split_tx_hz = 0x00, None
+    await wait_for(lambda: st.state.split == "off" and st.state.tx_frequency_hz is None)
+
+
+async def test_ic7300_split_outside_limits_cannot_key(bench):
+    # The IC-7300 table now has 1C 03, so the TX check reads where split transmits.
+    from radio_web_remote.station.tx_controller import TxDenied
+
+    bench.sim.state.split_code, bench.sim.state.split_tx_hz = 0x01, 21_200_000
+    with pytest.raises(TxDenied):
+        await bench.station.tx.ptt_down(CAROL)  # displayed 14.074 is inside her band
+    assert not bench.sim.state.transmitting
+
+
+async def test_duplex_shows_on_the_ic9700(bench9700):
+    st, sim = bench9700.station, bench9700.sim
+    sim.state.split_code, sim.state.split_tx_hz = 0x12, 144_800_000
+    await wait_for(lambda: st.state.split == "dup+" and st.state.tx_frequency_hz == 144_800_000)
+
+
+async def test_memory_list_select_and_vfo(bench):
+    st, sim = bench.station, bench.sim
+    sim.state.memories[(None, 3)] = sim.memory_body(7_200_000, 0x00, 0x02, "NET 40M")
+    sim.state.memories[(None, 4)] = sim.memory_body(
+        29_620_000, 0x05, 0x01, "RPT", split_tx_hz=29_520_000, tone=1
+    )
+    assert st.state.memory_channels == 99 and st.state.memory_name_length == 10
+    channels = await st.memories(None)
+    assert len(channels) == 99 and channels[0].empty
+    three, four = channels[2], channels[3]
+    assert (three.frequency_hz, three.mode, three.filter, three.name) == (
+        7_200_000,
+        "LSB",
+        2,
+        "NET 40M",
+    )
+    assert (four.split, four.tx_frequency_hz, four.tone, four.mode) == (
+        True,
+        29_520_000,
+        "tone",
+        "FM",
+    )
+    reads = len(sim.received)
+    assert await st.memories(None) is channels  # cached: no second read
+    assert len(sim.received) - reads < 10  # only polls meanwhile
+
+    await st.select_memory(ALICE, None, 3)
+    assert sim.state.memory_mode and sim.state.memory_channel == 3
+    assert st.state.frequency_hz == 7_200_000 and st.state.mode == "LSB"
+    assert st.state.memory == {
+        "number": 3,
+        "bank": None,
+        "name": "NET 40M",
+        "frequency_hz": 7_200_000,
+    }
+    with pytest.raises(ControlDenied, match="empty"):
+        await st.select_memory(ALICE, None, 5)
+    with pytest.raises(ControlDenied):
+        await st.select_memory(LEE, None, 3)  # listeners can read the list, not select
+    assert len(await st.memories(None)) == 99
+
+    await st.select_vfo(ALICE)
+    assert not sim.state.memory_mode
+    assert st.state.frequency_hz == 14_074_000 and st.state.memory == {}
+
+
+async def test_memory_label_clears_when_tuned_away(bench):
+    st, sim = bench.station, bench.sim
+    sim.state.memories[(None, 3)] = sim.memory_body(7_200_000, 0x00, 0x01, "NET")
+    await st.select_memory(ALICE, None, 3)
+    assert st.state.memory["number"] == 3
+    push_unsolicited(bench.radio_end, sim.front_panel_tune(7_201_000))
+    await wait_for(lambda: st.state.memory == {})
+
+
+async def test_save_vfo_to_memory_with_a_name(bench):
+    st, sim = bench.station, bench.sim
+    sim.state.memories[(None, 3)] = sim.memory_body(7_200_000, 0x00, 0x01, "NET")
+    await st.memories(None)
+    await st.select_memory(ALICE, None, 3)  # in memory mode: saving goes back to the VFO first
+    mark = len(sim.received)
+    saved = await st.save_memory(ALICE, 99, "MY CALL")
+    # Polls interleave; the writes go in this order.
+    writes = [
+        f.payload
+        for f in sim.received[mark:]
+        if f.payload in (b"\x07", b"\x08\x00\x99", b"\x09") or f.payload[:2] == b"\x1a\x00"
+    ]
+    assert writes[:4] == [b"\x07", b"\x08\x00\x99", b"\x09", b"\x1a\x00\x00\x99"]
+    assert (saved.number, saved.frequency_hz, saved.mode, saved.name) == (
+        99,
+        14_074_000,
+        "USB",
+        "MY CALL",
+    )
+    assert sim.state.memories[(None, 99)][-10:] == b"MY CALL   "
+    assert not sim.state.memory_mode
+    assert (await st.memories(None))[98] == saved  # the cached list follows
+
+    with pytest.raises(ValueError):
+        await st.save_memory(ALICE, 98, "MUCH TOO LONG")  # before anything is written
+    assert (None, 98) not in sim.state.memories
+    with pytest.raises(ValueError):
+        await st.save_memory(ALICE, 100, None)
+
+
+async def test_memory_controls_refused_while_transmitting(bench):
+    st, sim = bench.station, bench.sim
+    sim.state.memories[(None, 3)] = sim.memory_body(7_200_000, 0x00, 0x01, "NET")
+    await st.tx.ptt_down(ALICE)
+    try:
+        for call in (
+            st.select_memory(ALICE, None, 3),
+            st.select_vfo(ALICE),
+            st.save_memory(ALICE, 99, None),
+        ):
+            with pytest.raises(ControlDenied):
+                await call
+    finally:
+        await st.tx.ptt_up(ALICE)
+    assert not sim.state.memory_mode and (None, 99) not in sim.state.memories
+
+
+async def test_ic9700_memories_are_per_band(bench9700):
+    st, sim = bench9700.station, bench9700.sim
+    assert st.state.memory_banks == ("144", "430", "1200")
+    sim.state.memories[(0x01, 2)] = sim.memory_body(
+        146_940_000, 0x05, 0x01, "RPT TEST", duplex=1, tone=1, offset_hz=600_000
+    )
+    sim.state.memories[(0x02, 1)] = sim.memory_body(446_000_000, 0x05, 0x01, "SIMPLEX")
+    vhf = await st.memories("144")
+    assert (vhf[1].duplex, vhf[1].tx_frequency_hz, vhf[1].name) == ("dup-", 146_340_000, "RPT TEST")
+    assert (await st.memories("430"))[0].name == "SIMPLEX"
+    with pytest.raises(ValueError):
+        await st.memories(None)
+    with pytest.raises(ControlDenied, match="430"):
+        await st.select_memory(ALICE, "430", 1)  # on 144.200: memories are per band
+    await st.select_memory(ALICE, "144", 2)
+    assert st.state.frequency_hz == 146_940_000 and st.state.memory["bank"] == "144"
+    await st.select_vfo(ALICE)
+    saved = await st.save_memory(ALICE, 99, None)
+    assert (saved.bank, saved.frequency_hz, saved.name) == ("144", 144_200_000, "")
+    assert (0x01, 99) in sim.state.memories
+
+
+async def test_empty_memory_selected_at_the_radio_warns_once(bench, caplog):
+    bench.sim.state.memory_mode = bench.sim.state.blank = True  # 03 answers 03 FF
+    await asyncio.sleep(0.4)  # several polls
+    bench.sim.state.memory_mode = bench.sim.state.blank = False
+    warnings = [r.getMessage() for r in caplog.records if "poll skipped" in r.getMessage()]
+    assert len(warnings) == 1, warnings
+    assert bench.station.connected
+
+
+async def test_memory_bank_follows_the_frequency(bench9700):
+    st = bench9700.station
+    assert st.state.memory_bank == "144"
+    await st.set_frequency(ALICE, 446_000_000)
+    assert st.state.memory_bank == "430"
+
+
+async def test_tone_shows_in_fm_only(bench):
+    st, sim = bench.station, bench.sim
+    await st.set_mode(ALICE, ModeSetting(Mode.FM))
+    sim.state.tone_flags[0x42] = 1
+    sim.state.tone_data[0x00] = b"\x00\x10\x00"
+    await wait_for(lambda: st.state.tone == {"mode": "tone", "hz": 100.0, "code": None})
+    sim.state.tone_flags[0x43] = 1  # TSQL wins over TONE (the radio has one at a time)
+    await wait_for(lambda: st.state.tone == {"mode": "tsql", "hz": 88.5, "code": None})
+    await st.set_mode(ALICE, ModeSetting(Mode.USB))
+    await wait_for(lambda: st.state.tone == {})
+
+
+async def test_memory_brings_its_tone(bench9700):
+    st, sim = bench9700.station, bench9700.sim
+    sim.state.memories[(0x01, 2)] = sim.memory_body(
+        146_940_000, 0x05, 0x01, "RPT", duplex=1, tone=1, offset_hz=600_000, tone_hz=123.0
+    )
+    await st.select_memory(ALICE, "144", 2)
+    await wait_for(lambda: st.state.tone.get("hz") == 123.0 and st.state.split == "dup-")
+    assert (await st.memories("144"))[1].tone_hz == 123.0
+
+
+async def test_vfo_mode_follows_the_page_and_memo_returns_to_the_last_channel(bench):
+    st, sim = bench.station, bench.sim
+    sim.state.memories[(None, 3)] = sim.memory_body(7_200_000, 0x00, 0x01, "NET")
+    sim.state.memories[(None, 4)] = sim.memory_body(7_210_000, 0x00, 0x01, "OTHER")
+    assert st.state.vfo_mode is None  # not known until the page sets it
+    await st.select_memory(ALICE, None, 4)
+    assert st.state.vfo_mode == "memory"
+    await st.set_frequency(ALICE, 7_211_000)  # tuning in memory mode: still memory mode
+    assert st.state.vfo_mode == "memory" and st.state.memory == {}
+    await st.select_vfo(ALICE)
+    assert st.state.vfo_mode == "vfo"
+    await st.select_memory_mode(ALICE)  # MEMO: back to channel 4
+    assert st.state.vfo_mode == "memory" and st.state.memory["number"] == 4
+    await st.save_memory(ALICE, 99, None)
+    assert st.state.vfo_mode == "vfo"
+
+
+async def test_memo_uses_the_radios_channel_and_refuses_an_empty_one(bench):
+    st, sim = bench.station, bench.sim
+    sim.state.memories[(None, 3)] = sim.memory_body(7_200_000, 0x00, 0x01, "NET")
+    await st.memories(None)
+    sim.state.memory_channel = 3  # set at the radio; nothing picked on the page yet
+    await st.select_memory_mode(ALICE)
+    assert st.state.frequency_hz == 7_200_000 and st.state.memory["name"] == "NET"
+    await st.select_vfo(ALICE)
+    st._last_channel.clear()
+    sim.state.memory_channel = 50  # empty
+    with pytest.raises(ControlDenied, match="empty"):
+        await st.select_memory_mode(ALICE)
+    assert not sim.state.memory_mode and st.state.vfo_mode == "vfo"
+    assert st.state.frequency_hz == 14_074_000

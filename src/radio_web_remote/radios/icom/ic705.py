@@ -34,6 +34,7 @@ IC705 = IcomModel(
         CivCommand.SET_MODE: _src("3, 17", "06 Set the operating mode"),
         CivCommand.TX_STATE: _src("14", "1C 00 transceiver's status, 00=RX 01=TX"),
         CivCommand.READ_TX_FREQUENCY: _src("14, 17", "1C 03 read the TX frequency"),
+        CivCommand.SPLIT: _src("3", "0F read 00 split OFF, 01 ON, 11 DUP-, 12 DUP+"),
         CivCommand.READ_ID: _src("5", "19 00 read the transceiver ID (hardware: A4, H705-1)"),
         CivCommand.AF_LEVEL: _src("3", "14 01 AF level, 0000=Minimum ~ 0255=Maximum"),
         CivCommand.RF_GAIN: _src("3", "14 02 RF gain, 0000=Minimum ~ 0255=Maximum"),
@@ -102,6 +103,9 @@ IC705 = IcomModel(
         edges_source=_src("15, 29", "27 16 edge number 01=1 ~ 04=4"),
     ),
     # p. 17: the 1 GHz digit is fixed at 0 and the 100 MHz digit runs 0 ~ 4.
+    # p. 3. Memory channels are not supported here yet: the IC-705 keeps
+    # them in groups (08 A0, and a different 1A 00 layout, p. 18).
+    split_codes={0x00: "off", 0x01: "split", 0x11: "dup-", 0x12: "dup+"},
     max_encodable_hz=499_999_999,
     coverage_hz=((30_000, 199_999_999), (400_000_000, 470_000_000)),
     coverage_source=Source(

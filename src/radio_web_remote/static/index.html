@@ -46,6 +46,12 @@
            aria-valuetext="">
         <span id="freqtext">--.---.---</span><span class="unit">MHz</span>
       </div>
+      <div class="row splitrow hidden" id="splitrow" role="status">
+        <span class="tag mem-tag hidden" id="mem-tag"></span>
+        <span class="tag hidden" id="split-tag">SPLIT</span>
+        <span class="hidden" id="split-txwrap">TX <span id="split-tx" class="mono"></span></span>
+        <span class="tag tone-tag hidden" id="tone-tag"></span>
+      </div>
       <div class="row tune">
         <button type="button" id="down" aria-label="Tune down one step">&#8722;</button>
         <select id="step" aria-label="Tuning step">
@@ -103,6 +109,31 @@
       </div>
     </section>
 
+    <section class="panel" aria-label="Memory channels" data-feature="memory">
+      <div class="row">
+        <h2 class="grow">Memory <span class="muted small" id="mem-bank"></span></h2>
+        <div class="seg" role="group" aria-label="VFO or memory mode">
+          <button type="button" id="mem-vfo" aria-pressed="false" title="Switch the radio to VFO mode">VFO</button>
+          <button type="button" id="mem-memo" aria-pressed="false" title="Switch the radio to memory mode">MEMO</button>
+        </div>
+        <button type="button" id="mem-show" aria-expanded="false" aria-controls="mem-body">List</button>
+      </div>
+      <p class="muted small hidden" id="mem-unknown">VFO or memory: not known yet. The radio cannot report it; tap VFO or MEMO.</p>
+      <div id="mem-body" class="hidden">
+        <div class="row">
+          <span class="muted small grow" id="mem-status" role="status"></span>
+          <button type="button" id="mem-reload" class="small" title="Read the list from the radio again">Reload</button>
+        </div>
+        <ul class="memlist" id="mem-list" aria-label="Memory channels, tap to use one"></ul>
+        <form id="mem-save" class="row wrap">
+          <label class="inline">Save VFO to <select id="mem-ch" aria-label="Memory channel"></select></label>
+          <input type="text" id="mem-name" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Name" aria-label="Memory name">
+          <button type="submit">Save</button>
+        </form>
+        <p class="muted small">Saving switches the radio to VFO mode first and stores everything the VFO holds, tones and repeater shift included. The radio cannot report VFO or memory mode: the highlighted button is the mode set from this page, so a change made at the radio is not shown.</p>
+      </div>
+    </section>
+
     <section class="panel" aria-label="Meters">
       <h2>Meters</h2>
       <div class="meter" data-feature="meter_s"><label for="m-s">S</label><meter id="m-s" min="0" max="241" low="0" high="120" optimum="0"></meter><span id="m-s-t">-</span></div>
@@ -135,6 +166,8 @@
         <label class="inline">Mic <select id="au-mic-dev"><option value="">System default</option></select></label>
         <label class="inline" id="au-spk-wrap">Speaker <select id="au-spk-dev"><option value="">System default</option></select></label>
       </div>
+      <label class="check"><input type="checkbox" id="au-loud"> Loudspeaker: open the mic only while transmitting</label>
+      <p class="muted small" id="au-loud-hint">An iPhone plays receive audio from the earpiece while a page holds the microphone. With this on, receive audio plays from the loudspeaker, or a Bluetooth or AirPlay speaker chosen in Control Center, and the mic opens when you press PTT. The first word after pressing PTT can be cut: wait for ON AIR.</p>
       <div class="level"><label for="au-vol">Volume</label><input type="range" id="au-vol" min="0" max="200" value="100"><span id="au-vol-t">100%</span></div>
       <div class="meter"><label for="au-mic">Mic</label><meter id="au-mic" min="-60" max="0" low="-12" high="-3" optimum="-20" value="-60"></meter><span id="au-mic-t">-</span></div>
       <details>

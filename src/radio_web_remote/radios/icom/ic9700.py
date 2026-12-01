@@ -18,8 +18,15 @@ TX limit check reads it rather than trusting the displayed band.
 from __future__ import annotations
 
 from radio_web_remote.protocols.civ.commands import CivCommand
+from radio_web_remote.protocols.civ.memory import Bank, MemoryLayout
 from radio_web_remote.radios.base import Meter, Mode
-from radio_web_remote.radios.icom.model import IcomModel, MeterCal, ScopeSpec, Sourced
+from radio_web_remote.radios.icom.model import (
+    IcomModel,
+    MemorySpec,
+    MeterCal,
+    ScopeSpec,
+    Sourced,
+)
 from radio_web_remote.sources import IC9700_BASIC, IC9700_CIV, Source
 
 
@@ -40,6 +47,17 @@ IC9700 = IcomModel(
         CivCommand.READ_MODE: _src("4, 13", "04 Read the operating mode"),
         CivCommand.SET_FREQUENCY: _src("4, 13", "05 Set the operating frequency"),
         CivCommand.SET_MODE: _src("4, 13", "06 Set the operating mode"),
+        CivCommand.VFO_MODE: _src("4", "07 Select the VFO mode"),
+        CivCommand.MEMORY_MODE: _src("4", "08 Select the Memory mode; + 0001 to 0099 channel"),
+        CivCommand.MEMORY_WRITE: _src("4", "09 Memory write"),
+        CivCommand.MEMORY_CONTENTS: _src("5, 14", "1A 00 Send/read memory contents"),
+        CivCommand.SPLIT: _src("4", "0F read 00 split OFF, 01 ON, 11 DUP-, 12 DUP+, 13 RPS"),
+        CivCommand.REPEATER_TONE: _src("5", "16 42 Repeater tone, 00 OFF / 01 ON"),
+        CivCommand.TONE_SQUELCH: _src("5", "16 43 Tone squelch, 00 OFF / 01 ON"),
+        CivCommand.DTCS: _src("5", "16 4B DTCS function, 00 OFF / 01 ON"),
+        CivCommand.TONE_FREQUENCY: _src("11, 20", "1B 00 repeater tone frequency"),
+        CivCommand.TSQL_FREQUENCY: _src("11, 20", "1B 01 TSQL tone frequency"),
+        CivCommand.DTCS_CODE: _src("11, 20", "1B 02 DTCS code and polarity"),
         CivCommand.BAND_EXCHANGE: _src("4", "07 B0 exchange MAIN and SUB bands"),
         CivCommand.BAND_MAIN: _src("4", "07 D0 select the MAIN band"),
         CivCommand.BAND_SUB: _src("4", "07 D1 select the SUB band (NG while Dualwatch is off)"),
@@ -116,6 +134,32 @@ IC9700 = IcomModel(
         modes_source=_src("12, 25", "27 14 00 Center ~ 03 SCROLL-F"),
         edges=4,
         edges_source=_src("12, 25", "27 16 edge 01 ~ 04"),
+    ),
+    split_codes={0x00: "off", 0x01: "split", 0x11: "dup-", 0x12: "dup+", 0x13: "rps"},
+    # p. 14. Hardware (H9700-11, firmware 1.50): the reply holds one block of
+    # 47 bytes, then the 16-character name (67 bytes after 1A 00), as the
+    # page's numbering says (name 52 to 67); the second block the drawing and
+    # notes mention is not sent. Bank codes and ranges: p. 15 (band codes).
+    memory=MemorySpec(
+        MemoryLayout(
+            channels=99,
+            name_length=16,
+            block_length=47,
+            blocks=1,
+            banks=(
+                Bank(0x01, "144", 144_000_000, 148_000_000),
+                Bank(0x02, "430", 430_000_000, 450_000_000),
+                Bank(0x03, "1200", 1_240_000_000, 1_300_000_000),
+            ),
+            data_byte=7,
+            duplex_tone_byte=8,
+            duplex_offset_byte=20,
+            tone_freq_byte=10,
+            dtcs_byte=16,
+            tone_types=("off", "tone", "tsql", "dtcs"),
+            duplex_types=("off", "dup-", "dup+", "rps"),
+        ),
+        _src("14, 15", "Memory content: band, channel, select, 47-byte block, name"),
     ),
     # p. 13: byte 5 holds the 1 GHz digit (0 ~ 1) and the 100 MHz digit (0 ~ 4).
     max_encodable_hz=1_499_999_999,

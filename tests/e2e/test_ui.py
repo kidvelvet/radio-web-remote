@@ -483,3 +483,137 @@ def test_keying_without_mic_route_warns(page: Page, server):
     expect(page.locator("#msg")).to_contain_text("No microphone path")
     page.click("#ptt")
     expect(page.locator("#txtext")).to_have_text("Receive", timeout=5_000)
+
+
+# -- memory channels and split / duplex (simulated radios have demo channels) --
+
+
+def _channels(page: Page):
+    page.click("#mem-show")
+    expect(page.locator("#mem-show")).to_have_attribute("aria-expanded", "true")
+    expect(page.locator("#mem-status")).to_contain_text("channels in use", timeout=10_000)
+
+
+def test_memory_select_shows_split_then_back_to_vfo(page: Page, server, browser_name):
+    login(page, server)
+    _channels(page)
+    rpt = page.locator("#mem-list button", has_text="SIM RPT")
+    expect(rpt.locator(".tag")).to_have_text(["SPLIT", "T 162.2"])
+    expect(rpt).to_contain_text("29.620.000 FM, TX 29.520.000")
+    rpt.click()
+    expect(page.locator("#freqtext")).to_have_text("29.620.000", timeout=5_000)
+    expect(rpt).to_have_attribute("aria-current", "true")
+    expect(page.locator("#mem-tag")).to_have_text("M2 SIM RPT")
+    expect(page.locator("#split-tag")).to_have_text("SPLIT", timeout=5_000)
+    expect(page.locator("#split-tx")).to_have_text("29.520.000")
+    expect(page.locator("#tone-tag")).to_have_text("T 162.2", timeout=5_000)
+    expect(page.locator("#mem-memo")).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#mem-vfo")).to_have_attribute("aria-pressed", "false")
+    page.screenshot(path=str(server["dir"] / f"memory-{browser_name}.png"), full_page=True)
+    page.click("#mem-vfo")
+    expect(page.locator("#mem-tag")).to_be_hidden(timeout=5_000)
+    expect(page.locator("#splitrow")).to_be_hidden(timeout=5_000)
+    expect(page.locator("#freqtext")).not_to_have_text("29.620.000")
+    expect(page.locator("#mem-vfo")).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#mem-memo")).to_have_attribute("aria-pressed", "false")
+    page.click("#mem-memo")  # back to the channel last picked
+    expect(page.locator("#mem-tag")).to_have_text("M2 SIM RPT", timeout=5_000)
+    expect(page.locator("#mem-memo")).to_have_attribute("aria-pressed", "true")
+    page.click("#mem-vfo")
+    expect(page.locator("#mem-tag")).to_be_hidden(timeout=5_000)
+
+
+def test_save_vfo_to_memory_with_a_name(page: Page, server, browser_name):
+    login(page, server)
+    _channels(page)
+    page.on("dialog", lambda d: d.accept())  # the channel may hold an earlier run's entry
+    page.click("#mem-vfo")  # what is saved is the VFO; another test may have left a memory
+    expect(page.locator("#mem-tag")).to_be_hidden(timeout=5_000)
+    page.select_option("#mem-ch", "50")
+    name = f"E2E {browser_name[:6].upper()}"
+    page.fill("#mem-name", name)
+    vfo = page.locator("#freqtext").inner_text()
+    page.click("#mem-save button[type=submit]")
+    saved = page.locator("#mem-list button", has_text=name)
+    expect(saved).to_contain_text(vfo, timeout=5_000)
+    expect(page.locator("#mem-ch option[value='50']")).to_have_text(f"50 {name}")
+    page.fill("#mem-name", "été")  # outside the radio's character table
+    page.click("#mem-save button[type=submit]")
+    expect(page.locator("#msg")).to_contain_text("letters, digits")
+
+
+def test_ic9700_memories_follow_the_band_and_show_duplex(page: Page, server):
+    login(page, server)
+    page.goto("/?radio=sim-ic9700")
+    expect(page.locator("#link")).to_have_text("Connected", timeout=10_000)
+    page.click("[data-band=main]")
+    page.click("#bands button:has-text('2m')")
+    expect(page.locator("#mem-bank")).to_have_text("144 MHz band", timeout=5_000)
+    _channels(page)
+    rpt = page.locator("#mem-list button", has_text="SIM RPT")
+    expect(rpt.locator(".tag")).to_have_text(["DUP\N{MINUS SIGN}", "T 100.0"])
+    rpt.click()
+    expect(page.locator("#freqtext")).to_have_text("146.940.000", timeout=5_000)
+    expect(page.locator("#split-tag")).to_have_text("DUP\N{MINUS SIGN}", timeout=5_000)
+    expect(page.locator("#split-tx")).to_have_text("146.340.000 (\N{MINUS SIGN}600 kHz)")
+    expect(page.locator("#tone-tag")).to_have_text("T 100.0", timeout=5_000)
+    page.click("#mem-vfo")
+    expect(page.locator("#mem-tag")).to_be_hidden(timeout=5_000)
+    page.click("#bands button:has-text('70cm')")
+    expect(page.locator("#mem-bank")).to_have_text("430 MHz band", timeout=5_000)
+    uhf = page.locator("#mem-list button", has_text="SIM UHF RPT")
+    expect(uhf.locator(".tag")).to_have_text(["DUP+", "TSQL 127.3"], timeout=10_000)
+    # The simulated radio is shared: leave MAIN on 2 m, away from SUB (70 cm).
+    page.click("#bands button:has-text('2m')")
+    expect(page.locator("#freqtext")).to_have_text("144.200.000", timeout=5_000)
+
+
+def test_listener_sees_memories_but_cannot_use_them(page: Page, server):
+    login(page, server, user="lee")
+    _channels(page)
+    expect(page.locator("#mem-list button").first).to_be_disabled()
+    expect(page.locator("#mem-vfo")).to_be_disabled()
+    expect(page.locator("#mem-memo")).to_be_disabled()
+
+
+_TRACK_STREAMS = """
+(() => {
+  const md = navigator.mediaDevices;
+  if (!md || !md.getUserMedia) return;
+  const orig = md.getUserMedia.bind(md);
+  window.__streams = [];
+  md.getUserMedia = async (c) => { const s = await orig(c); window.__streams.push(s); return s; };
+})();
+"""
+
+
+_LIVE = "(window.__streams || []).some(s => s.getTracks().some(t => t.readyState === 'live'))"
+
+
+def _mic_live(page: Page) -> bool:
+    return page.evaluate(f"() => {_LIVE}")
+
+
+def test_loudspeaker_mode_opens_the_mic_only_while_keyed(page: Page, server, browser_name):
+    if browser_name == "webkit":
+        pytest.skip("Playwright WebKit has no fake microphone; checked on an iPhone and iPad")
+    page.add_init_script(_TRACK_STREAMS)
+    login(page, server)
+    page.check("#au-loud")
+    page.select_option("#au-mode", "remote")
+    page.click("#au-start")
+    _audio_started(page)
+    # Asked once at the tap (the permission prompt), then let go.
+    page.wait_for_function("() => (window.__streams || []).length === 1")
+    assert not _mic_live(page)
+    page.locator("#ptt").hover()
+    page.mouse.down()
+    expect(page.locator("#txtext")).to_have_text(re.compile(r"ON AIR\s+N0OP"), timeout=8_000)
+    expect(page.locator("#txlevel")).to_have_text(re.compile(r"audio -?\d+ dBFS"), timeout=8_000)
+    assert _mic_live(page)
+    page.mouse.up()
+    expect(page.locator("#txtext")).to_have_text("Receive", timeout=5_000)
+    page.wait_for_function(f"() => !{_LIVE}")
+    expect(page.locator("#au-mic-t")).to_have_text("-")
+    page.click("#au-start")
+    page.uncheck("#au-loud")  # remembered: leave it as the other tests expect

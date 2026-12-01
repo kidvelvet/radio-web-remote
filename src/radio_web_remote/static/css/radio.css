@@ -46,6 +46,30 @@ button.small { min-height: 36px; padding: 0 10px; font-size: .9rem; background: 
 .tune select { min-height: var(--tap); border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); font: inherit; padding: 0 8px; }
 .tune #down, .tune #up { font-size: 1.5rem; width: 64px; }
 .bands { margin-top: 10px; flex-wrap: wrap; }
+/* Split / repeater shift, under the frequency */
+.splitrow { justify-content: center; gap: 10px; margin: -6px 0 6px; font-size: 1.05rem; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
+.tag { font-size: .8rem; font-weight: 700; letter-spacing: .04em; padding: 2px 8px; border-radius: 6px; background: var(--warn); color: #000; }
+.tag.mem-tag { background: var(--accent); color: var(--accent-ink); }
+.tag.dim { background: var(--line); color: var(--ink); }
+.tag.tone-tag { background: var(--ok); color: #fff; }
+/* VFO | MEMO: one pressed at a time */
+.seg { display: inline-flex; }
+.seg button { border-radius: 0; }
+.seg button:first-child { border-radius: 10px 0 0 10px; }
+.seg button:last-child { border-radius: 0 10px 10px 0; border-left-width: 0; }
+
+/* Memory channels */
+.memlist { list-style: none; margin: 8px 0; padding: 0; max-height: 45vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; }
+.memlist:empty { display: none; }
+.memlist li + li { border-top: 1px solid var(--line); }
+.memlist button { width: 100%; min-height: var(--tap); display: grid; grid-template-columns: 2.2em 1fr auto; gap: 4px 10px; align-items: center; text-align: left; border: 0; border-radius: 0; background: transparent; color: var(--ink); padding: 6px 10px; }
+.memlist button[aria-current="true"] { background: var(--bg); box-shadow: inset 4px 0 0 var(--accent); }
+.memlist .num { color: var(--muted); font-variant-numeric: tabular-nums; }
+.memlist .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.memlist .what { grid-column: 2 / 4; color: var(--muted); font-size: .85rem; }
+.memlist .tags { display: flex; gap: 4px; }
+#mem-save input { flex: 1 1 140px; min-width: 0; }
 .bands button { min-width: 64px; }
 
 /* Meters and levels */

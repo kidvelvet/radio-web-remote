@@ -39,6 +39,17 @@ Apple's rules for TLS server certificates on iOS 13 / macOS 10.15 and later
   route in one tap. **Not now** hides it until audio is next started.
 - Works in a Safari tab and as a home-screen web app (both tested,
   docs/hardware-test.md IOS-2 and IOS-4).
+- **Loudspeaker** (Audio panel, on by default on iPhone and iPad): while a
+  page holds the microphone, iOS plays its audio from the earpiece, quietly.
+  With this setting the page asks for the mic once when you tap Start audio,
+  lets it go, and opens it again only while PTT is pressed. Receive audio
+  then plays from the loudspeaker, or from a Bluetooth or AirPlay speaker:
+  pick it in Control Center with the AirPlay button on the audio card. The
+  mic takes a moment to open, so wait for ON AIR
+  before you talk; the bar says "mic starting" until it is open. Turn the
+  setting off to keep the mic open (for a headset with a microphone). Checked
+  on an iPhone (docs/hardware-test.md, IOS-6); Bluetooth and AirPlay
+  speakers not yet. WebKit bug 218012 describes the earpiece routing.
 - When the app goes to the background, the screen locks or the network drops,
   PTT drops: the page releases it, and the server unkeys within the heartbeat
   timeout anyway (H7300-13: about 1 s on air in each case).

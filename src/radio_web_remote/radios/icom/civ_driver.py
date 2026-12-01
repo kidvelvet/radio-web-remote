@@ -30,22 +30,26 @@ from typing import Any, ClassVar, TypeVar
 
 from radio_web_remote.asyncutil import PriorityLock
 from radio_web_remote.protocols.civ import commands as cmd
+from radio_web_remote.protocols.civ import memory as mem
 from radio_web_remote.protocols.civ import scope as sc
 from radio_web_remote.protocols.civ.commands import CivCommand, ReplyError
 from radio_web_remote.protocols.civ.frame import Frame, FrameParser, encode_frame
 from radio_web_remote.radios.base import (
     Feature,
     Level,
+    MemoryChannel,
     Meter,
     MeterReading,
     Mode,
     ModeSetting,
     RadioBadReply,
+    RadioBlank,
     RadioDriver,
     RadioError,
     RadioRejected,
     RadioTimeout,
     StateEvent,
+    ToneSetting,
     Unsupported,
 )
 from radio_web_remote.radios.icom.model import LEVEL_COMMANDS, METER_COMMANDS, IcomModel, MeterCal
@@ -354,6 +358,8 @@ class IcomCivDriver(RadioDriver):
     @_reads
     async def get_frequency(self) -> int:
         reply = await self._transact(CivCommand.READ_FREQUENCY, cmd.read_frequency(), True)
+        if reply.payload == b"\x03\xff":  # hardware, both radios (H7300-19, H9700-11)
+            raise RadioBlank(f"{self.model.name} is on an empty memory channel")
         return cmd.parse_frequency(reply.payload)
 
     @_reads
@@ -546,6 +552,162 @@ class IcomCivDriver(RadioDriver):
 
     async def get_satellite(self) -> bool:
         return await self._read_flag(CivCommand.SATELLITE) == 1
+
+    # -- split / duplex ----------------------------------------------------
+    @_reads
+    async def get_split(self) -> str:
+        self._require(CivCommand.SPLIT)
+        command = CivCommand.SPLIT
+        reply = await self._transact(command, command.prefix, True, Priority.POLL)
+        code = cmd.parse_split(reply.payload)
+        state = self.model.split_codes.get(code)
+        if state is None:
+            raise ReplyError(f"split code {code:02X} is not in the {self.model.name} table")
+        return state
+
+    # -- memory channels ---------------------------------------------------
+    def _memory(self) -> mem.MemoryLayout:
+        if self.model.memory is None or Feature.MEMORY not in self.features:
+            raise Unsupported(f"{self.model.name} table does not document memory channels")
+        return self.model.memory.layout
+
+    def memory_banks(self) -> tuple[str, ...]:
+        spec = self.model.memory
+        return tuple(b.name for b in spec.layout.banks) if spec else ()
+
+    def memory_bank_for(self, hz: int) -> str | None:
+        spec = self.model.memory
+        bank = spec.layout.bank_for(hz) if spec else None
+        return bank.name if bank else None
+
+    def memory_channels(self) -> int:
+        return self.model.memory.layout.channels if self.model.memory else 0
+
+    def memory_name_length(self) -> int:
+        return self.model.memory.layout.name_length if self.model.memory else 0
+
+    def _channel(
+        self, layout: mem.MemoryLayout, bank: mem.Bank | None, number: int, payload: bytes
+    ) -> MemoryChannel:
+        raw = mem.parse(layout, bank, number, payload)
+        name = bank.name if bank else None
+        if raw.empty:
+            return MemoryChannel(number, name, empty=True)
+        assert raw.mode_code is not None
+        mode = self.model.mode_from_code(raw.mode_code)
+        flt = None if raw.filter_code is None else self.model.filter_from_code(raw.filter_code)
+        return MemoryChannel(
+            number,
+            name,
+            empty=False,
+            frequency_hz=raw.frequency_hz,
+            mode=mode.value if mode else None,
+            filter=flt,
+            data_mode=raw.data_mode,
+            name=raw.name,
+            tone=raw.tone,
+            tone_hz=raw.tone_hz,
+            dtcs_code=raw.dtcs_code,
+            duplex=raw.duplex,
+            split=raw.split,
+            tx_frequency_hz=raw.tx_frequency_hz,
+        )
+
+    async def _read_memory_frame(
+        self, layout: mem.MemoryLayout, bank: mem.Bank | None, number: int
+    ) -> Frame:
+        request = mem.read_request(layout, bank, number)
+        return await self._transact(CivCommand.MEMORY_CONTENTS, request, True, Priority.POLL)
+
+    async def read_memory(self, bank: str | None, number: int) -> MemoryChannel:
+        layout = self._memory()
+        b = layout.bank(bank)  # bad arguments: ValueError, not a bad reply
+        request = mem.read_request(layout, b, number)
+        return await self._read_memory(layout, b, number, request)
+
+    @_reads
+    async def _read_memory(
+        self, layout: mem.MemoryLayout, bank: mem.Bank | None, number: int, request: bytes
+    ) -> MemoryChannel:
+        reply = await self._transact(CivCommand.MEMORY_CONTENTS, request, True, Priority.POLL)
+        return self._channel(layout, bank, number, reply.payload)
+
+    async def select_vfo(self) -> None:
+        self._memory()
+        await self._transact(CivCommand.VFO_MODE, CivCommand.VFO_MODE.prefix, False)
+
+    async def select_memory(self, number: int) -> None:
+        layout = self._memory()
+        await self._transact(CivCommand.MEMORY_MODE, mem.select_channel(layout, number), False)
+        await self._transact(CivCommand.MEMORY_MODE, CivCommand.MEMORY_MODE.prefix, False)
+
+    async def select_memory_mode(self) -> None:
+        self._memory()
+        await self._transact(CivCommand.MEMORY_MODE, CivCommand.MEMORY_MODE.prefix, False)
+
+    # -- tones -------------------------------------------------------------
+    @_reads
+    async def get_tone(self) -> ToneSetting:
+        """TONE, TSQL or DTCS from the on/off flags, then the one frequency or code in use."""
+        for required in (
+            CivCommand.REPEATER_TONE,
+            CivCommand.TONE_SQUELCH,
+            CivCommand.TONE_FREQUENCY,
+            CivCommand.TSQL_FREQUENCY,
+        ):
+            self._require(required)
+
+        async def read(command: CivCommand) -> bytes:
+            reply = await self._transact(command, command.prefix, True, Priority.POLL)
+            return reply.payload[len(command.prefix) :]
+
+        async def flag(command: CivCommand) -> bool:
+            data = await read(command)
+            if data not in (b"\x00", b"\x01"):
+                raise ReplyError(f"bad {command.name} reply {data.hex(' ')}")
+            return data == b"\x01"
+
+        if self.model.supports(CivCommand.DTCS) and await flag(CivCommand.DTCS):
+            code = None
+            if self.model.supports(CivCommand.DTCS_CODE):
+                code = cmd.decode_dtcs(await read(CivCommand.DTCS_CODE))
+            return ToneSetting("dtcs", code=code)
+        if await flag(CivCommand.TONE_SQUELCH):
+            return ToneSetting("tsql", cmd.decode_tone_hz(await read(CivCommand.TSQL_FREQUENCY)))
+        if await flag(CivCommand.REPEATER_TONE):
+            return ToneSetting("tone", cmd.decode_tone_hz(await read(CivCommand.TONE_FREQUENCY)))
+        return ToneSetting("off")
+
+    async def save_vfo_to_memory(self, number: int, name: str | None) -> MemoryChannel:
+        """07, 08 + channel (sets it; stays in VFO mode), 09; then 1A 00 for the name.
+
+        Checked on both radios (H7300-19, H9700-11). 09 copies everything the
+        VFO holds (tones, duplex and offset too). The name is set by writing
+        back the contents just read with only the name changed.
+        """
+        layout = self._memory()
+        select = mem.select_channel(layout, number)  # checks the number before any write
+        if name is not None:
+            mem.check_name(layout, name)  # a ValueError for the caller, not a bad reply
+        return await self._save_vfo(layout, select, number, name)
+
+    @_reads
+    async def _save_vfo(
+        self, layout: mem.MemoryLayout, select: bytes, number: int, name: str | None
+    ) -> MemoryChannel:
+        await self._transact(CivCommand.VFO_MODE, CivCommand.VFO_MODE.prefix, False)
+        hz = await self.get_frequency()
+        bank = layout.bank_for(hz)
+        if layout.banks and bank is None:
+            raise ValueError(f"{hz} Hz is in none of the {self.model.name}'s memory banks")
+        await self._transact(CivCommand.MEMORY_MODE, select, False)
+        await self._transact(CivCommand.MEMORY_WRITE, CivCommand.MEMORY_WRITE.prefix, False)
+        reply = await self._read_memory_frame(layout, bank, number)
+        if name is not None:
+            write = mem.rename(layout, bank, number, reply.payload, name)
+            await self._transact(CivCommand.MEMORY_CONTENTS, write, False)
+            reply = await self._read_memory_frame(layout, bank, number)
+        return self._channel(layout, bank, number, reply.payload)
 
     # -- PTT -------------------------------------------------------------
     @_reads

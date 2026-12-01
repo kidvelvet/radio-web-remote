@@ -27,10 +27,12 @@ from radio_web_remote.radios import registry
 from radio_web_remote.radios.base import (
     Feature,
     Level,
+    MemoryChannel,
     Meter,
     MeterReading,
     ModeSetting,
     RadioBadReply,
+    RadioBlank,
     RadioDriver,
     RadioError,
     RadioRejected,
@@ -102,6 +104,20 @@ class RadioState:
     band: str | None = None  # "main" / "sub" on dual-band radios
     satellite: bool | None = None  # satellite mode (TX on SUB), where the radio reports it
     dualwatch: bool | None = None  # SUB receiver on; SUB can only be selected while on
+    split: str | None = None  # "off", "split", "dup-", "dup+", "rps", where the radio reports it
+    tx_frequency_hz: int | None = None  # with split or duplex on: where the radio transmits
+    tone: dict[str, Any] = field(default_factory=dict)  # FM only: mode, hz, code; {} otherwise
+    # "vfo" or "memory" as a page last set it; None when not known (after a
+    # reconnect or a band change). A change made at the radio is not seen.
+    vfo_mode: str | None = None
+    # The memory channel a page selected, while the radio is still on it
+    # (number, bank, name, frequency_hz); {} when not known. Radios here
+    # cannot report VFO or memory mode, so a front-panel change is not seen.
+    memory: dict[str, Any] = field(default_factory=dict)
+    memory_banks: tuple[str, ...] = ()  # separate sets of channels (IC-9700: per band)
+    memory_bank: str | None = None  # the bank the frequency is in: the one selects and saves use
+    memory_channels: int = 0
+    memory_name_length: int = 0
     data_mode: bool | None = None
     levels: dict[str, int] = field(default_factory=dict)  # "af" -> 0..255
     meters: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -123,6 +139,7 @@ class RadioState:
         d["modes"] = list(self.modes)
         d["scope_modes"] = list(self.scope_modes)
         d["coverage_hz"] = [list(r) for r in self.coverage_hz]
+        d["memory_banks"] = list(self.memory_banks)
         return d
 
 
@@ -187,6 +204,10 @@ class RadioStation:
         self._was_off = False  # the last outage was a radio switched off
         self._start_logged = False  # "starting up?" said for this outage
         self._connect_problem: str | None = None
+        # Memory lists read from the radio, per bank (None: a radio with one set).
+        self._memories: dict[str | None, list[MemoryChannel]] = {}
+        self._memory_reads: dict[str | None, asyncio.Task[list[MemoryChannel]]] = {}
+        self._last_channel: dict[str | None, int] = {}  # per bank, as selected from a page
         self.tx = TxController(
             cfg.id,
             _PttProxy(self),
@@ -306,6 +327,7 @@ class RadioStation:
     async def _serve_once(self) -> None:
         self._connected_once = False
         self._ng_counts.clear()  # a new link (or a power-cycled radio): ask again
+        self._memories.clear()  # it may have been edited at the radio meanwhile
         transport = self._factory()
         driver = registry.create(
             self.cfg.driver,
@@ -348,6 +370,11 @@ class RadioStation:
             scope_modes=driver.scope_modes(),
             scope_edges=driver.scope_edges(),
             coverage_hz=driver.coverage_hz(),
+            memory_banks=driver.memory_banks(),
+            memory_channels=driver.memory_channels(),
+            memory_name_length=driver.memory_name_length(),
+            memory={},  # unknown after a reconnect
+            vfo_mode=None,
         )
         # Unknown after a reconnect or restart (it may still be streaming): say it.
         self._scope_applied, self._scope_failed = None, False
@@ -367,6 +394,7 @@ class RadioStation:
         try:
             timeouts = 0
             rejected = 0  # basic reads refused in a row: the radio was switched off
+            odd = 0  # polls in a row with a refused or unexpected reply, logged once
             turn = 0
             while True:
                 with contextlib.suppress(TimeoutError):
@@ -381,12 +409,15 @@ class RadioStation:
                     if slow:  # one slow item per tick, round robin
                         await self._poll_slow(driver, slow[turn % len(slow)])
                         turn += 1
-                    timeouts = rejected = 0
+                    timeouts = rejected = odd = 0
                 except (RadioBadReply, RadioRejected) as exc:  # e.g. a late FA: not a lost link
                     rejected = rejected + 1 if isinstance(exc, RadioRejected) else 0
                     if rejected >= self._lost_after:
                         raise RadioOff(driver.model_name) from exc
-                    if rejected <= 1:
+                    # Once per streak: an empty memory channel selected at the radio
+                    # answers 03 FF to every poll (H7300-19, H9700-11).
+                    odd += 1
+                    if odd == 1:
                         log.warning(
                             "radio %s: unexpected reply, poll skipped: %s", self.cfg.id, exc
                         )
@@ -463,6 +494,17 @@ class RadioStation:
                 self._update(satellite=sat)
                 await self.tx.recheck_frequency()  # the transmit band just changed
             return
+        if item == "split":
+            split = await driver.get_split()
+            tx_hz = None
+            if split != "off" and Feature.TX_FREQUENCY in driver.features:
+                tx_hz = await driver.get_tx_frequency()
+            self._update(split=split, tx_frequency_hz=tx_hz)
+            return
+        if item == "tone":
+            t = await driver.get_tone()
+            self._update(tone={"mode": t.mode, "hz": t.hz, "code": t.code})
+            return
         if item == "data_mode":
             mark = self._writes.get("data_mode", 0)
             on = await driver.get_data_mode()
@@ -510,6 +552,13 @@ class RadioStation:
             self.state.filter,
         ):
             self._update(mode=mode.mode.value, filter=mode.filter)
+        if Feature.SPLIT in driver.features:  # every tick: a repeater shift shows at once
+            await self._poll_slow(driver, "split")
+        if Feature.TONE in driver.features:
+            if self.state.mode == "FM":  # tones are an FM setting
+                await self._poll_slow(driver, "tone")
+            elif self.state.tone:
+                self._update(tone={})
 
     async def _tx_frequency(self) -> int | None:
         """For the TX limit check: the radio's transmit frequency where it can report it."""
@@ -565,6 +614,12 @@ class RadioStation:
             self._listeners.remove(listener)
 
     def _update(self, **changes: Any) -> None:
+        memory = changes.get("memory", self.state.memory)
+        hz = changes.get("frequency_hz", self.state.frequency_hz)
+        if memory and memory.get("frequency_hz") != hz:
+            changes["memory"] = {}  # tuned away (or changed at the radio): no longer that channel
+        if self._driver is not None and hz is not None:
+            changes["memory_bank"] = self._driver.memory_bank_for(hz)
         new = replace(self.state, **changes)
         if new == self.state:
             return
@@ -676,7 +731,14 @@ class RadioStation:
         hz = await driver.get_frequency()
         mode = await driver.get_mode()
         self._bump("band", "frequency", "mode")
-        self._update(band=band, frequency_hz=hz, mode=mode.mode.value, filter=mode.filter)
+        self._update(
+            band=band,
+            frequency_hz=hz,
+            mode=mode.mode.value,
+            filter=mode.filter,
+            memory={},
+            vfo_mode=None,  # memory mode is per band
+        )
 
     async def set_band(self, op: Operator, band: str) -> None:
         driver = self._require_band_change(op)
@@ -710,6 +772,153 @@ class RadioStation:
         self._bump("mode")
         # Filter omitted means "the mode's default" (p. 19-8); the next poll fills it in.
         self._update(mode=setting.mode.value, filter=setting.filter)
+
+    # -- memory channels -----------------------------------------------------
+    def _memory_driver(self) -> RadioDriver:
+        driver = self._live_driver()
+        if Feature.MEMORY not in driver.features:
+            raise ControlDenied(f"{driver.model_name}: memory channels are not supported here")
+        return driver
+
+    def _check_bank(self, driver: RadioDriver, bank: str | None) -> None:
+        banks = driver.memory_banks()
+        if banks and bank not in banks:
+            raise ValueError(f"memory bank must be one of {', '.join(banks)}")
+        if not banks and bank is not None:
+            raise ValueError(f"{driver.model_name} has one set of memory channels")
+
+    async def memories(self, bank: str | None, reload: bool = False) -> list[MemoryChannel]:
+        """Every channel of a bank, read from the radio once and then cached.
+
+        Reads are allowed for every role. About 25 ms per channel (H9700-11)."""
+        driver = self._memory_driver()
+        self._check_bank(driver, bank)
+        if not reload and bank in self._memories:
+            return self._memories[bank]
+        task = self._memory_reads.get(bank)
+        if task is None or task.done():
+            task = asyncio.ensure_future(self._read_bank(driver, bank))
+            self._memory_reads[bank] = task
+        return await asyncio.shield(task)
+
+    async def _read_bank(self, driver: RadioDriver, bank: str | None) -> list[MemoryChannel]:
+        channels = [
+            await driver.read_memory(bank, n) for n in range(1, driver.memory_channels() + 1)
+        ]
+        if driver is self._driver:  # not a list from a link that has since been replaced
+            self._memories[bank] = channels
+        return channels
+
+    def _require_memory_control(self, op: Operator) -> RadioDriver:
+        driver = self._require_control(op)
+        self._memory_driver()
+        if self.tx.status.transmitting:
+            raise ControlDenied("not while transmitting")
+        return driver
+
+    async def _reread_operating(
+        self, driver: RadioDriver, memory: dict[str, Any], vfo_mode: str
+    ) -> int:
+        """After a VFO/memory change: what the radio is now on."""
+        self._bump("frequency", "mode")
+        hz = await driver.get_frequency()
+        mode = await driver.get_mode()
+        self._bump("frequency", "mode")
+        if memory:
+            memory = {**memory, "frequency_hz": hz}
+        self._update(
+            frequency_hz=hz,
+            mode=mode.mode.value,
+            filter=mode.filter,
+            memory=memory,
+            vfo_mode=vfo_mode,
+        )
+        return hz
+
+    async def select_vfo(self, op: Operator) -> None:
+        driver = self._require_memory_control(op)
+        try:
+            # The key lock, so a PTT press cannot key while the frequency jumps.
+            async with self.tx.retune_guard(op, self.state.frequency_hz or 0):
+                await driver.select_vfo()
+                hz = await self._reread_operating(driver, {}, "vfo")
+        except TxDenied as exc:
+            raise ControlDenied(str(exc)) from None
+        await self.tx.frequency_changed(hz)
+
+    async def select_memory(self, op: Operator, bank: str | None, number: int) -> None:
+        driver = self._require_memory_control(op)
+        self._check_bank(driver, bank)
+        here = driver.memory_bank_for(self.state.frequency_hz or 0)
+        if bank != here:
+            raise ControlDenied(f"tune to the {bank} MHz band first: memories are per band")
+        cached = self._memories.get(bank)
+        channel = (
+            cached[number - 1]
+            if cached and 1 <= number <= len(cached)
+            else await driver.read_memory(bank, number)
+        )
+        if channel.empty:
+            raise ControlDenied(f"memory {number} is empty")
+        target = channel.tx_frequency_hz or channel.frequency_hz or 0
+        try:
+            async with self.tx.retune_guard(op, target):
+                await driver.select_memory(number)
+                memory = {"number": number, "bank": bank, "name": channel.name}
+                hz = await self._reread_operating(driver, memory, "memory")
+        except TxDenied as exc:
+            raise ControlDenied(str(exc)) from None
+        self._last_channel[bank] = number
+        await self.tx.frequency_changed(hz)
+
+    async def select_memory_mode(self, op: Operator) -> None:
+        """The radio's MEMO: the channel last picked here, else the radio's own channel."""
+        driver = self._require_memory_control(op)
+        bank = driver.memory_bank_for(self.state.frequency_hz or 0)
+        last = self._last_channel.get(bank)
+        if last is not None:
+            await self.select_memory(op, bank, last)
+            return
+        try:
+            async with self.tx.retune_guard(op, self.state.frequency_hz or 0):
+                await driver.select_memory_mode()
+                try:
+                    hz = await self._reread_operating(driver, {}, "memory")
+                except RadioBlank:
+                    await driver.select_vfo()  # nothing to listen to: back where it was
+                    await self._reread_operating(driver, {}, "vfo")
+                    raise ControlDenied(
+                        "the radio's memory channel is empty: pick one from the list"
+                    ) from None
+        except TxDenied as exc:
+            raise ControlDenied(str(exc)) from None
+        # Which channel that is: the radio cannot say. Name it if one listed channel matches.
+        matches = [
+            c
+            for c in self._memories.get(bank) or []
+            if not c.empty and c.frequency_hz == hz and c.mode == self.state.mode
+        ]
+        if len(matches) == 1:
+            c = matches[0]
+            self._update(
+                memory={"number": c.number, "bank": bank, "name": c.name, "frequency_hz": hz}
+            )
+        await self.tx.frequency_changed(hz)
+
+    async def save_memory(self, op: Operator, number: int, name: str | None) -> MemoryChannel:
+        """The VFO (switching to VFO mode first) into a channel, named if a name is given."""
+        driver = self._require_memory_control(op)
+        try:
+            async with self.tx.retune_guard(op, self.state.frequency_hz or 0):
+                saved = await driver.save_vfo_to_memory(number, name)
+                hz = await self._reread_operating(driver, {}, "vfo")
+        except TxDenied as exc:
+            raise ControlDenied(str(exc)) from None
+        cached = self._memories.get(saved.bank)
+        if cached and 1 <= number <= len(cached):
+            cached[number - 1] = saved
+        await self.tx.frequency_changed(hz)
+        return saved
 
 
 def _reading_json(r: MeterReading) -> dict[str, Any]:

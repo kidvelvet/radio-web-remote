@@ -28,6 +28,9 @@ class Source:
 # (manualslib.com manual 1106166, libble.eu manual 828087). Page numbers are
 # the manual's own. TODO(verify): re-check against Icom's PDF.
 IC7300_FULL_MANUAL = "Icom IC-7300 Full Manual, section 19 Control Command"
+# Icom's own PDF of the same manual (icomjapan.com/support/manual/2271, file
+# IC-7300_ENG_FM_12b.pdf), read 2026-11-30 for the memory and split entries.
+IC7300_FULL_PDF = "Icom IC-7300 Full Manual (A7292-4EX-12b, Aug. 2024)"
 
 # Icom's own PDFs from icomjapan.com/support/manual (download agreement
 # accepted by the maintainer, 2026-11-13) or icomeurope.com. Read 2026-11-13.

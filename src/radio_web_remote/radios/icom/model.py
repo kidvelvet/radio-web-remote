@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from radio_web_remote.protocols.civ.commands import CivCommand
+from radio_web_remote.protocols.civ.memory import MemoryLayout
 from radio_web_remote.radios.base import Feature, Level, Meter, Mode
 from radio_web_remote.sources import Source
 
@@ -63,6 +64,32 @@ class ScopeSpec:
 
 
 @dataclass(frozen=True)
+class MemorySpec:
+    layout: MemoryLayout
+    source: Source
+
+
+MEMORY_COMMANDS = frozenset(
+    {
+        CivCommand.VFO_MODE,
+        CivCommand.MEMORY_MODE,
+        CivCommand.MEMORY_WRITE,
+        CivCommand.MEMORY_CONTENTS,
+    }
+)
+
+
+TONE_COMMANDS = frozenset(
+    {
+        CivCommand.REPEATER_TONE,
+        CivCommand.TONE_SQUELCH,
+        CivCommand.TONE_FREQUENCY,
+        CivCommand.TSQL_FREQUENCY,
+    }
+)
+
+
+@dataclass(frozen=True)
 class IcomModel:
     name: str  # display name, e.g. "IC-7300"
     driver_name: str  # registry key, e.g. "icom.ic7300"
@@ -80,6 +107,10 @@ class IcomModel:
     # it is never used to refuse a frequency (the radio answers NG itself).
     coverage_hz: tuple[tuple[int, int], ...] = ()
     coverage_source: Source | None = None
+    # 0F read: state byte -> "off", "split", "dup-", "dup+", "rps". Only the
+    # codes the model's own document lists (sourced with its 0F entry).
+    split_codes: dict[int, str] = field(default_factory=dict)
+    memory: MemorySpec | None = None
 
     def supports(self, command: CivCommand) -> bool:
         return command in self.commands
@@ -102,6 +133,12 @@ class IcomModel:
             f.add(Feature.MAIN_SUB)
         if CivCommand.SATELLITE in self.commands:
             f.add(Feature.SATELLITE)
+        if CivCommand.SPLIT in self.commands and self.split_codes:
+            f.add(Feature.SPLIT)
+        if self.commands.keys() >= TONE_COMMANDS:
+            f.add(Feature.TONE)
+        if self.memory is not None and self.commands.keys() >= MEMORY_COMMANDS:
+            f.add(Feature.MEMORY)
         if CivCommand.TRANSCEIVE_FREQUENCY in self.commands:
             f.add(Feature.TRANSCEIVE)
         if CivCommand.DATA_MODE in self.commands:
