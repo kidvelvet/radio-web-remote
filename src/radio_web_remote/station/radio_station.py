@@ -28,9 +28,11 @@ from radio_web_remote.radios.base import (
     Feature,
     Level,
     MemoryChannel,
+    MemoryInUse,
     Meter,
     MeterReading,
     ModeSetting,
+    NewChannel,
     RadioBadReply,
     RadioBlank,
     RadioDriver,
@@ -118,6 +120,7 @@ class RadioState:
     memory_bank: str | None = None  # the bank the frequency is in: the one selects and saves use
     memory_channels: int = 0
     memory_name_length: int = 0
+    memory_options: dict[str, Any] = field(default_factory=dict)  # what a new channel may hold
     data_mode: bool | None = None
     levels: dict[str, int] = field(default_factory=dict)  # "af" -> 0..255
     meters: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -373,6 +376,7 @@ class RadioStation:
             memory_banks=driver.memory_banks(),
             memory_channels=driver.memory_channels(),
             memory_name_length=driver.memory_name_length(),
+            memory_options=driver.memory_options(),
             memory={},  # unknown after a reconnect
             vfo_mode=None,
         )
@@ -918,6 +922,33 @@ class RadioStation:
         if cached and 1 <= number <= len(cached):
             cached[number - 1] = saved
         await self.tx.frequency_changed(hz)
+        return saved
+
+    async def create_memory(
+        self, op: Operator, bank: str | None, number: int, channel: NewChannel
+    ) -> MemoryChannel:
+        """A new channel (repeater, split or simplex) written into an empty one.
+
+        Only into an empty channel: the driver reads it first and refuses
+        otherwise, so nothing stored is replaced. Nothing is retuned and
+        nothing transmits; the TX limits apply when the channel is used."""
+        driver = self._require_memory_control(op)
+        self._check_bank(driver, bank)
+        try:
+            saved = await driver.create_memory(bank, number, channel)
+        except MemoryInUse as exc:
+            raise ControlDenied(str(exc)) from None
+        cached = self._memories.get(saved.bank)
+        if cached and 1 <= number <= len(cached):
+            cached[number - 1] = saved
+        log.info(
+            "%s created memory %s%d (%s) on %s",
+            op.callsign or op.username,
+            f"{bank} " if bank else "",
+            number,
+            channel.shift,
+            self.cfg.id,
+        )
         return saved
 
 

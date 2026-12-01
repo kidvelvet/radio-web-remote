@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- New memory channel wizard (IC-7300, IC-9700): empty channels show in the
+  memory list, one row per run of them; tap one to make a repeater (shift
+  down or up and the offset, suggested from the US band plans), a split
+  with its own TX frequency, or a simplex channel, with mode and filter,
+  tone (TONE or TSQL with the frequency, or DTCS with code and polarity on
+  the IC-9700) and a name. The last step shows everything before it is
+  saved. The channel is written whole with `1A 00`, so the VFO is not
+  touched, and only into an empty channel. The IC-7300 stores a repeater as
+  split, and the IC-9700 a separate TX frequency as a repeater shift (9.9999
+  MHz at most on 144 and 430 MHz); the wizard says so. Checked on both
+  radios (H7300-21, H9700-13).
+
+### Fixed
+
+- A radio matched by `usb_location` is found again after the location
+  changes. macOS renumbered a USB bus after a reboot (the IC-9700 moved from
+  34-3.2 to 33-3.2), and the server then could not find the radio. Now, when
+  nothing of that model is at the configured location (or another radio, or
+  the IC-9700's port B, is there), it finds the one connected radio of the
+  model, logs a warning with the new location, and `doctor` says what to put
+  in the config. `usb_serial` matches are unchanged, since serial numbers
+  do not move.
+
 ## 0.1.4 (2026-11-30)
 
 - A new app icon, for the home screen, the browser tab and installed apps.

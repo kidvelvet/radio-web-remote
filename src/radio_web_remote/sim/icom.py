@@ -441,6 +441,17 @@ class IcomSimulator:
                 return ok
             if len(data) != 1 + lay.blocks * lay.block_length + lay.name_length:
                 return ng
+            # What the radio would not store: bad BCD, codes not in the manual,
+            # a frequency outside the bank, a name with other characters.
+            bank_obj = next((b for b in lay.banks if b.code == bank), None)
+            try:
+                raw = mem.parse(lay, bank_obj, number, p)
+                mem.check_name(lay, raw.name)
+            except ValueError:
+                return ng
+            for hz in (raw.frequency_hz, raw.tx_frequency_hz):
+                if hz is not None and bank_obj and not bank_obj.low_hz <= hz <= bank_obj.high_hz:
+                    return ng
             st.memories[(bank, number)] = bytes(data)
             return ok
         return None

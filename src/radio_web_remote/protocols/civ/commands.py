@@ -217,6 +217,35 @@ def decode_tone_hz(data: bytes) -> float:
     return int(digits) / 10
 
 
+# The 50 standard CTCSS tones, the ones the radios' TONE FREQUENCY screens
+# offer. The CI-V pages give the byte format only (100 Hz digit 0 to 2).
+CTCSS_TONES = (
+    67.0, 69.3, 71.9, 74.4, 77.0, 79.7, 82.5, 85.4, 88.5, 91.5,
+    94.8, 97.4, 100.0, 103.5, 107.2, 110.9, 114.8, 118.8, 123.0, 127.3,
+    131.8, 136.5, 141.3, 146.2, 151.4, 156.7, 159.8, 162.2, 165.5, 167.9,
+    171.3, 173.8, 177.3, 179.9, 183.5, 186.2, 189.9, 192.8, 196.6, 199.5,
+    203.5, 206.5, 210.7, 218.1, 225.7, 229.1, 233.6, 241.8, 250.3, 254.1,
+)  # fmt: skip
+DTCS_POLARITIES = ("NN", "NR", "RN", "RR")  # TX then RX: N normal, R reversed
+
+
+def encode_tone_hz(hz: float) -> bytes:
+    """88.5 Hz as 00 08 85 (7300-FM p. 19-13, 9700-CIV p. 20)."""
+    if hz not in CTCSS_TONES:
+        raise ValueError(f"{hz} Hz is not one of the {len(CTCSS_TONES)} standard tones")
+    return bytes.fromhex(f"{round(hz * 10):06d}")
+
+
+def encode_dtcs(code: str, polarity: str = "NN") -> bytes:
+    """DTCS code "023" and polarity "NN" as 00 00 23 (9700-CIV p. 20)."""
+    if len(code) != 3 or any(c not in "01234567" for c in code):
+        raise ValueError("a DTCS code is three digits 0 to 7, such as 023")
+    if polarity not in DTCS_POLARITIES:
+        raise ValueError(f"DTCS polarity must be one of {', '.join(DTCS_POLARITIES)}")
+    tx, rx = ("NR".index(p) for p in polarity)
+    return bytes([(tx << 4) | rx, int(code[0]), (int(code[1]) << 4) | int(code[2])])
+
+
 def decode_dtcs(data: bytes) -> str:
     """DTCS code and polarities (9700-CIV p. 20): "023", or "023 NR" if a polarity is reversed."""
     if len(data) != 3 or data[1] >> 4 != 0:

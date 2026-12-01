@@ -191,5 +191,86 @@
       <p class="error" id="msg" role="alert"></p>
     </section>
   </main>
+
+  <dialog id="memwiz" class="wizard" aria-labelledby="mw-title">
+    <form id="mw-form" novalidate>
+      <div class="row">
+        <h2 id="mw-title" class="grow">New memory channel</h2>
+        <span class="muted small" id="mw-step" aria-live="polite"></span>
+      </div>
+
+      <fieldset data-step="what">
+        <legend>What it is</legend>
+        <div class="seg kinds" role="group" aria-label="Kind of channel">
+          <button type="button" data-kind="repeater" aria-pressed="true">Repeater</button>
+          <button type="button" data-kind="split" aria-pressed="false">Split</button>
+          <button type="button" data-kind="simplex" aria-pressed="false">Simplex</button>
+        </div>
+        <p class="muted small" id="mw-kind-hint"></p>
+        <label for="mw-ch">Channel</label>
+        <select id="mw-ch"></select>
+        <label for="mw-rx">Receive frequency (MHz)</label>
+        <input id="mw-rx" inputmode="decimal" autocomplete="off" placeholder="146.940">
+        <div class="row">
+          <div class="grow"><label for="mw-mode">Mode</label><select id="mw-mode"></select></div>
+          <div class="grow"><label for="mw-filter">Filter</label><select id="mw-filter"></select></div>
+        </div>
+      </fieldset>
+
+      <fieldset data-step="tx">
+        <legend>Transmit</legend>
+        <div id="mw-rpt">
+          <span class="lbl" id="mw-dir-lbl">Shift</span>
+          <div class="seg" role="group" aria-labelledby="mw-dir-lbl">
+            <button type="button" data-dir="dup-" aria-pressed="true">&#8722; Down</button>
+            <button type="button" data-dir="dup+" aria-pressed="false">+ Up</button>
+          </div>
+          <label for="mw-offset">Offset (MHz)</label>
+          <input id="mw-offset" inputmode="decimal" autocomplete="off" placeholder="0.6">
+        </div>
+        <div id="mw-split">
+          <label for="mw-tx">Transmit frequency (MHz)</label>
+          <input id="mw-tx" inputmode="decimal" autocomplete="off">
+        </div>
+        <p class="mw-txshow" id="mw-txshow" aria-live="polite"></p>
+        <p class="muted small" id="mw-store"></p>
+      </fieldset>
+
+      <fieldset data-step="tone">
+        <legend>Tone</legend>
+        <div class="seg tones" role="group" aria-label="Tone">
+          <button type="button" data-tone="off" aria-pressed="true">None</button>
+          <button type="button" data-tone="tone" aria-pressed="false">Tone</button>
+          <button type="button" data-tone="tsql" aria-pressed="false">TSQL</button>
+          <button type="button" data-tone="dtcs" aria-pressed="false">DTCS</button>
+        </div>
+        <p class="muted small" id="mw-tone-hint"></p>
+        <div id="mw-tonef-wrap">
+          <label for="mw-tonef">Tone frequency (Hz)</label>
+          <select id="mw-tonef"></select>
+        </div>
+        <div id="mw-dtcs-wrap" class="row">
+          <div class="grow"><label for="mw-dtcs">DTCS code</label>
+            <input id="mw-dtcs" inputmode="numeric" autocomplete="off" maxlength="3" placeholder="023"></div>
+          <div class="grow"><label for="mw-pol">Polarity (TX, RX)</label><select id="mw-pol"></select></div>
+        </div>
+      </fieldset>
+
+      <fieldset data-step="name">
+        <legend>Name and check</legend>
+        <label for="mw-name">Name</label>
+        <input type="text" id="mw-name" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="W1AW RPT">
+        <dl class="mw-summary" id="mw-summary"></dl>
+      </fieldset>
+
+      <p class="error" id="mw-err" role="alert"></p>
+      <div class="row mw-buttons">
+        <button type="button" id="mw-cancel">Cancel</button>
+        <span class="grow"></span>
+        <button type="button" id="mw-back">Back</button>
+        <button type="submit" id="mw-next" class="primary">Next</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

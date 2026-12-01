@@ -140,6 +140,8 @@ IC9700 = IcomModel(
     # 47 bytes, then the 16-character name (67 bytes after 1A 00), as the
     # page's numbering says (name 52 to 67); the second block the drawing and
     # notes mention is not sent. Bank codes and ranges: p. 15 (band codes).
+    # Duplex offsets (p. 13): 1 kHz to 1 MHz digits, and "only the 1200 MHz
+    # band can input 10 MHz digits", so 9.9999 MHz at most on 144 and 430.
     memory=MemorySpec(
         MemoryLayout(
             channels=99,
@@ -147,15 +149,16 @@ IC9700 = IcomModel(
             block_length=47,
             blocks=1,
             banks=(
-                Bank(0x01, "144", 144_000_000, 148_000_000),
-                Bank(0x02, "430", 430_000_000, 450_000_000),
-                Bank(0x03, "1200", 1_240_000_000, 1_300_000_000),
+                Bank(0x01, "144", 144_000_000, 148_000_000, max_offset_hz=9_999_900),
+                Bank(0x02, "430", 430_000_000, 450_000_000, max_offset_hz=9_999_900),
+                Bank(0x03, "1200", 1_240_000_000, 1_300_000_000, max_offset_hz=99_999_900),
             ),
             data_byte=7,
             duplex_tone_byte=8,
             duplex_offset_byte=20,
             tone_freq_byte=10,
             dtcs_byte=16,
+            call_signs_byte=23,
             tone_types=("off", "tone", "tsql", "dtcs"),
             duplex_types=("off", "dup-", "dup+", "rps"),
         ),

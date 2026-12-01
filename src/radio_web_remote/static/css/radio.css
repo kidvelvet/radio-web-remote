@@ -131,3 +131,27 @@ label.inline select { min-height: var(--tap); border-radius: 10px; border: 1px s
 label.inline { min-width: 0; max-width: 100%; }
 label.inline select { min-width: 0; width: 100%; text-overflow: ellipsis; }
 .devices label.inline, .panel .row > label.inline { flex: 1 1 260px; }
+
+/* Memory channel rows for runs of empty channels */
+.memlist button.gap .name { font-weight: 400; color: var(--muted); }
+
+/* New memory channel wizard */
+dialog.wizard {
+  width: min(520px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow-y: auto;
+  padding: 16px; border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--panel); color: var(--ink);
+}
+dialog.wizard::backdrop { background: rgba(0, 0, 0, .5); }
+.wizard h2 { font-size: 1.1rem; margin: 0; }
+.wizard fieldset { border: 0; margin: 8px 0 0; padding: 0; min-width: 0; }
+.wizard legend { font-weight: 650; padding: 0; margin-bottom: 8px; }
+.wizard select { width: 100%; min-height: var(--tap); border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: inherit; padding: 0 8px; }
+.wizard .seg { display: flex; }
+.wizard .seg button { flex: 1; }
+.wizard .lbl { display: block; font-size: .9rem; color: var(--muted); margin: 10px 0 4px; }
+.wizard .mw-txshow { font-weight: 600; margin: 12px 0 4px; font-variant-numeric: tabular-nums; }
+.wizard .mw-txshow:empty { display: none; }
+.wizard .mw-buttons { margin-top: 8px; }
+.mw-summary { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin: 14px 0 0; }
+.mw-summary dt { color: var(--muted); }
+.mw-summary dd { margin: 0; font-variant-numeric: tabular-nums; }

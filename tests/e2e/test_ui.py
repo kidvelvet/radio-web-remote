@@ -568,10 +568,118 @@ def test_ic9700_memories_follow_the_band_and_show_duplex(page: Page, server):
     expect(page.locator("#freqtext")).to_have_text("144.200.000", timeout=5_000)
 
 
+# One channel per browser: the browsers share one simulated radio.
+_WIZ_CHANNEL = {"chromium": "60", "firefox": "61", "webkit": "62"}
+
+
+def _wizard(page: Page, browser_name: str):
+    page.locator("#mem-list button.gap").first.click()
+    expect(page.locator("#memwiz")).to_be_visible()
+    page.select_option("#mw-ch", _WIZ_CHANNEL[browser_name])
+    return _WIZ_CHANNEL[browser_name]
+
+
+def test_new_repeater_channel_wizard_on_the_ic7300(page: Page, server, browser_name):
+    login(page, server)
+    page.click("#mem-vfo")
+    _channels(page)
+    expect(page.locator("#mem-status")).to_contain_text("Tap an empty one")
+    vfo = page.locator("#freqtext").inner_text()
+    ch = _wizard(page, browser_name)
+    expect(page.locator("#mw-step")).to_have_text("Step 1 of 4")
+    page.fill("#mw-rx", "29.62")
+    page.click("#mw-next")
+    # 10 m: the US band plan's 100 kHz down is filled in.
+    expect(page.locator("#mw-offset")).to_have_value("0.1")
+    expect(page.locator("[data-dir='dup-']")).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#mw-txshow")).to_have_text(
+        "Transmits on 29.520.000 (\N{MINUS SIGN}100 kHz)"
+    )
+    expect(page.locator("#mw-store")).to_contain_text("stores a repeater shift as split")
+    page.click("#mw-next")
+    expect(page.locator("[data-tone='dtcs']")).to_be_hidden()  # no DTCS on the IC-7300
+    page.click("[data-tone='tone']")
+    page.select_option("#mw-tonef", "162.2")
+    page.click("#mw-next")
+    name = f"WIZ {browser_name[:6].upper()}"
+    page.fill("#mw-name", name)
+    expect(page.locator("#mw-summary")).to_contain_text("29.520.000")
+    expect(page.locator("#mw-summary")).to_contain_text(name)  # follows typing
+    expect(page.locator("#mw-next")).to_have_text("Save to radio")
+    page.click("#mw-next")
+    expect(page.locator("#memwiz")).to_be_hidden(timeout=5_000)
+    row = page.locator("#mem-list button", has_text=name)
+    expect(row.locator(".tag")).to_have_text(["SPLIT", "T 162.2"])
+    expect(row).to_contain_text("29.620.000 FM, TX 29.520.000")
+    expect(row.locator(".num")).to_have_text(ch)
+    expect(page.locator("#mem-status")).to_have_text(f"Memory {ch} ({name}) saved to the radio.")
+    expect(page.locator("#msg")).to_have_text("")
+    expect(page.locator("#freqtext")).to_have_text(vfo)  # the VFO is not touched
+
+
+def test_new_split_channel_wizard_on_the_ic9700(page: Page, server, browser_name):
+    login(page, server)
+    page.goto("/?radio=sim-ic9700")
+    expect(page.locator("#link")).to_have_text("Connected", timeout=10_000)
+    page.click("[data-band=main]")
+    page.click("#bands button:has-text('70cm')")
+    expect(page.locator("#mem-bank")).to_have_text("430 MHz band", timeout=5_000)
+    _channels(page)
+    _wizard(page, browser_name)
+    expect(page.locator("#mw-title")).to_have_text("New memory channel, 430 MHz band")
+    page.fill("#mw-rx", "146.94")
+    page.click("#mw-next")
+    expect(page.locator("#mw-err")).to_contain_text("430 MHz band")
+    page.fill("#mw-rx", "442.1")
+    page.click("#mw-next")
+    expect(page.locator("[data-dir='dup+']")).to_have_attribute("aria-pressed", "true")
+    page.fill("#mw-offset", "12")
+    page.click("#mw-next")  # 454.1 MHz
+    expect(page.locator("#mw-err")).to_contain_text("must be in the 430 MHz band")
+    page.click("[data-dir='dup-']")
+    page.click("#mw-next")  # 430.1 MHz, but 12 MHz is more than the radio can shift
+    expect(page.locator("#mw-err")).to_contain_text("9.9999 MHz at most")
+    page.click("#mw-back")
+    page.click("[data-kind='split']")
+    page.click("#mw-next")
+    page.fill("#mw-tx", "447.1")
+    expect(page.locator("#mw-store")).to_contain_text("as a repeater shift (DUP+ 5 MHz)")
+    page.click("#mw-next")
+    page.click("[data-tone='dtcs']")
+    page.fill("#mw-dtcs", "758")
+    page.click("#mw-next")
+    expect(page.locator("#mw-err")).to_contain_text("0 to 7")
+    page.fill("#mw-dtcs", "754")
+    page.select_option("#mw-pol", "NR")
+    page.click("#mw-next")
+    name = f"SPLIT {browser_name[:6].upper()}"
+    page.fill("#mw-name", name)
+    page.click("#mw-next")
+    expect(page.locator("#memwiz")).to_be_hidden(timeout=5_000)
+    row = page.locator("#mem-list button", has_text=name)
+    expect(row.locator(".tag")).to_have_text(["DUP+", "DTCS 754 NR"])
+    expect(row).to_contain_text("442.100.000 FM, TX 447.100.000")
+    # The simulated radio is shared: leave MAIN on 2 m, away from SUB (70 cm).
+    page.click("#bands button:has-text('2m')")
+    expect(page.locator("#freqtext")).to_have_text("144.200.000", timeout=5_000)
+
+
+def test_wizard_cancel_writes_nothing(page: Page, server):
+    login(page, server)
+    _channels(page)
+    before = page.locator("#mem-list button").count()
+    page.locator("#mem-list button.gap").first.click()
+    page.fill("#mw-rx", "14.2")
+    page.click("#mw-cancel")
+    expect(page.locator("#memwiz")).to_be_hidden()
+    expect(page.locator("#mem-list button")).to_have_count(before)
+
+
 def test_listener_sees_memories_but_cannot_use_them(page: Page, server):
     login(page, server, user="lee")
     _channels(page)
     expect(page.locator("#mem-list button").first).to_be_disabled()
+    expect(page.locator("#mem-list button.gap").first).to_be_disabled()
     expect(page.locator("#mem-vfo")).to_be_disabled()
     expect(page.locator("#mem-memo")).to_be_disabled()
 

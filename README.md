@@ -30,7 +30,10 @@ The core is vendor-neutral; other makers can be added
   DATA mode, AF and RF gain, squelch, RF power, and S, Po, SWR and ALC meters.
 - Spectrum scope and waterfall in every scope mode the radio documents.
 - VFO or memory: the radio's memory channels by name, tap one to use it,
-  and save the VFO to a channel with a name (IC-7300, IC-9700). Split and
+  and save the VFO to a channel with a name (IC-7300, IC-9700). Tap an
+  empty channel for a wizard that makes a repeater (shift up or down and
+  the offset), a split or a simplex channel, with its tone (T, TSQL, or
+  DTCS on the IC-9700) and name, without changing the VFO. Split and
   repeater shift (DUP+, DUP-) show under the frequency with the transmit
   frequency, and in FM the tone (T, TSQL or DTCS) with its frequency.
 - Several radios on one computer: a menu at the top of the page switches

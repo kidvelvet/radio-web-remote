@@ -23,6 +23,11 @@ Client -> server (JSON):
   {"type": "select_memory_mode"}   MEMO: the last channel picked here, else the radio's own
   {"type": "select_memory", "bank": "144" | null, "channel": 1..99}
   {"type": "save_memory", "channel": 1..99, "name": "..." | null}   saves the VFO
+  {"type": "create_memory", "bank": ..., "channel": 1..99, "frequency_hz": int, "mode": "FM",
+   "filter": 1, "shift": "simplex" | "dup-" | "dup+" | "split", "offset_hz": int,
+   "tx_frequency_hz": int | null, "tone": "off" | "tone" | "tsql" | "dtcs",
+   "tone_hz": 88.5 | null, "dtcs_code": "023" | null, "dtcs_polarity": "NN", "name": "..."}
+     a new channel, into an empty one only (the VFO is not touched)
 
 Server -> client (JSON):
   {"type": "hello", "conn": ..., "user": {...}, "radio": "<id>"}
@@ -30,6 +35,7 @@ Server -> client (JSON):
   {"type": "error", "code": ..., "message": ...}
   {"type": "memories", "bank": ..., "channels": [{number, empty, frequency_hz, name, ...}]}
   {"type": "memory_saved", "channel": {...}}   to every connection on that radio
+     (save_memory and create_memory)
 
 State updates are coalesced per connection: only the newest state waits to
 be sent, so a fast VFO spin (about 10 frames/s on an IC-7300) cannot build a
@@ -55,7 +61,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 from radio_web_remote.audio import pcm
 from radio_web_remote.audio.router import AudioMode
 from radio_web_remote.config import PttConfig
-from radio_web_remote.radios.base import Level, Mode, ModeSetting, RadioError
+from radio_web_remote.radios.base import SHIFTS, Level, Mode, ModeSetting, NewChannel, RadioError
 from radio_web_remote.security.users import Session
 from radio_web_remote.station.radio_station import ControlDenied, RadioState, RadioStation
 from radio_web_remote.station.tx_controller import Operator, StopReason, TxDenied
@@ -645,6 +651,15 @@ class Hub:
                         raise ValueError("name must be text or null")
                     saved = await station.save_memory(op, number, name)
                     self._memory_saved(conn.radio_id, saved)
+            elif kind == "create_memory":
+                bank = msg.get("bank")
+                if bank is not None and type(bank) is not str:
+                    raise ValueError("bank must be text or null")
+                number = msg.get("channel")
+                if type(number) is not int or not 1 <= number <= 9999:
+                    raise ValueError("channel must be a channel number")
+                saved = await station.create_memory(op, bank, number, _new_channel(msg))
+                self._memory_saved(conn.radio_id, saved)
             elif kind == "visibility":
                 if msg.get("hidden") is True:
                     await tx.client_gone(op.session_id, StopReason.HIDDEN)
@@ -685,6 +700,55 @@ class Hub:
             conn.push({"type": "error", "code": "radio", "message": str(exc)})
         except ValueError as exc:
             conn.push({"type": "error", "code": "bad_request", "message": str(exc)})
+
+
+def _new_channel(msg: dict[str, Any]) -> NewChannel:
+    """create_memory fields, type-checked; the driver checks them against the radio."""
+
+    def hz(key: str, optional: bool = False) -> int | None:
+        v = msg.get(key)
+        if v is None and optional:
+            return None
+        if type(v) is not int or not 0 < v < MAX_HZ:
+            raise ValueError(f"{key} must be a frequency in Hz")
+        return v
+
+    def text(key: str, default: str) -> str:
+        v = msg.get(key, default)
+        if type(v) is not str or len(v) > 64:
+            raise ValueError(f"{key} must be text")
+        return v
+
+    shift = text("shift", "simplex")
+    if shift not in SHIFTS:
+        raise ValueError(f"shift must be one of {', '.join(SHIFTS)}")
+    flt = msg.get("filter", 1)
+    if type(flt) is not int or flt not in (1, 2, 3):
+        raise ValueError("filter must be 1, 2 or 3")
+    offset = msg.get("offset_hz", 0)
+    if type(offset) is not int or not 0 <= offset < MAX_HZ:
+        raise ValueError("offset_hz must be a whole number of Hz")
+    tone_hz = msg.get("tone_hz")
+    if tone_hz is not None and (type(tone_hz) not in (int, float) or not 0 < tone_hz < 1000):
+        raise ValueError("tone_hz must be a tone frequency or null")
+    code = msg.get("dtcs_code")
+    if code is not None and type(code) is not str:
+        raise ValueError("dtcs_code must be text or null")
+    rx = hz("frequency_hz")
+    assert rx is not None
+    return NewChannel(
+        frequency_hz=rx,
+        mode=Mode(text("mode", "FM")),
+        filter=flt,
+        shift=shift,
+        offset_hz=offset if shift in ("dup-", "dup+") else 0,
+        tx_frequency_hz=hz("tx_frequency_hz", optional=True) if shift == "split" else None,
+        tone=text("tone", "off"),
+        tone_hz=None if tone_hz is None else float(tone_hz),
+        dtcs_code=code,
+        dtcs_polarity=text("dtcs_polarity", "NN"),
+        name=text("name", ""),
+    )
 
 
 async def _close_quietly(ws: WebSocket, code: int) -> None:

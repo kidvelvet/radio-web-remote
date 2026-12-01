@@ -365,6 +365,14 @@ async def check_radio(
         )
         return
     report.add("ok", t, f"serial port {port}")
+    now = next((p.location for p in ports if p.device == port), None)
+    if rc.match.usb_location and not rc.match.usb_serial and now != rc.match.usb_location:
+        report.add(
+            "warn",
+            t,
+            f"not at USB location {rc.match.usb_location!r} any more; found at {now!r}",
+            f'Update the config: usb_location: "{now}", or remove it to find the radio by model.',
+        )
     if rc.match.port and not (rc.match.usb_serial or rc.match.usb_location):
         found = next((p for p in ports if p.device == port), None)
         if found is not None and found.serial_number:

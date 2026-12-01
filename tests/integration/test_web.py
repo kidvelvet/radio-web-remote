@@ -375,6 +375,12 @@ def test_ws_tune_and_mode(env):
         {"type": "save_memory", "channel": 99, "name": "\u00e9"},
         {"type": "memories", "bank": "144"},
         {"type": "memories", "reload": "yes"},
+        {"type": "create_memory", "channel": 9, "frequency_hz": "29620000"},
+        {"type": "create_memory", "channel": 9, "frequency_hz": 29_620_000, "shift": "up"},
+        {"type": "create_memory", "channel": 9, "frequency_hz": 29_620_000, "mode": "SSTV"},
+        {"type": "create_memory", "channel": 9, "frequency_hz": 29_620_000, "tone_hz": "88.5"},
+        {"type": "create_memory", "channel": 9, "frequency_hz": 29_620_000, "name": 5},
+        {"type": "create_memory", "channel": 9, "frequency_hz": 146_520_000},  # above 7300 range
         {"type": "launch_missiles"},
     ],
 )
@@ -973,3 +979,41 @@ def test_ws_memories_select_and_save(env):
         assert state["state"]["frequency_hz"] == 14_074_000  # saved from the VFO
         assert "memory" in state["state"]["features"] and "split" in state["state"]["features"]
     assert not sim.state.memory_mode
+
+
+def test_ws_create_memory(env):
+    c = env["client"]
+    sim = env["sim"]
+    alice, lee = login_as(c, "alice"), login_as(c, "lee")
+    new = {
+        "type": "create_memory",
+        "bank": None,
+        "channel": 7,
+        "frequency_hz": 29_620_000,
+        "mode": "FM",
+        "shift": "dup-",
+        "offset_hz": 100_000,
+        "tone": "tsql",
+        "tone_hz": 127.3,
+        "name": "RPT",
+    }
+    with wsc(c, cookies=alice) as wa, wsc(c, cookies=lee) as wl:
+        wa.receive_json()
+        wl.receive_json()
+        st = recv_until(wa, lambda m: m["type"] == "state" and m["state"]["memory_options"])
+        assert st["state"]["memory_options"]["stores"] == "split"
+        wl.send_json(new)
+        assert recv_until(wl, lambda m: m["type"] == "error")["code"] == "control_denied"
+        wa.send_json(new)
+        for ws in (wa, wl):
+            ch = recv_until(ws, lambda m: m["type"] == "memory_saved")["channel"]
+            assert (ch["number"], ch["tx_frequency_hz"], ch["tone"], ch["tone_hz"]) == (
+                7,
+                29_520_000,
+                "tsql",
+                127.3,
+            )
+        wa.send_json(new)  # channel 7 is no longer empty
+        err = recv_until(wa, lambda m: m["type"] == "error")
+        assert err["code"] == "control_denied" and "not empty" in err["message"]
+    assert (None, 7) in sim.state.memories

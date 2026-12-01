@@ -632,3 +632,81 @@ async def test_memo_uses_the_radios_channel_and_refuses_an_empty_one(bench):
         await st.select_memory_mode(ALICE)
     assert not sim.state.memory_mode and st.state.vfo_mode == "vfo"
     assert st.state.frequency_hz == 14_074_000
+
+
+async def test_new_repeater_channel_on_the_ic7300_is_stored_as_split(bench):
+    from radio_web_remote.radios.base import NewChannel
+
+    st, sim = bench.station, bench.sim
+    await st.memories(None)
+    before = (sim.state.frequency_hz, sim.state.mode_code, sim.state.memory_mode)
+    mark = len(sim.received)
+    saved = await st.create_memory(
+        ALICE,
+        None,
+        4,
+        NewChannel(29_620_000, Mode.FM, shift="dup-", offset_hz=100_000, tone="tone",
+                   tone_hz=162.2, name="RPT 10M"),
+    )  # fmt: skip
+    assert (saved.split, saved.tx_frequency_hz, saved.tone, saved.tone_hz) == (
+        True, 29_520_000, "tone", 162.2,
+    )  # fmt: skip
+    assert saved.name == "RPT 10M" and (await st.memories(None))[3] == saved
+    # No retune, mode change, VFO/memory select or VFO write; one 1A 00 write.
+    sent = [f.payload for f in sim.received[mark:]]
+    assert not [p for p in sent if p[:1] in (b"\x05", b"\x06", b"\x07", b"\x08", b"\x09")]
+    assert len([p for p in sent if p[:4] == b"\x1a\x00\x00\x04" and len(p) > 4]) == 1
+    assert (sim.state.frequency_hz, sim.state.mode_code, sim.state.memory_mode) == before
+
+
+async def test_new_channel_only_into_an_empty_one(bench):
+    from radio_web_remote.radios.base import NewChannel
+
+    st, sim = bench.station, bench.sim
+    sim.state.memories[(None, 3)] = stored = sim.memory_body(7_200_000, 0x00, 0x01, "NET")
+    new = NewChannel(14_200_000, Mode.USB, shift="split", tx_frequency_hz=14_210_000)
+    with pytest.raises(ControlDenied, match="not empty"):
+        await st.create_memory(ALICE, None, 3, new)
+    assert sim.state.memories[(None, 3)] == stored
+    with pytest.raises(ControlDenied):
+        await st.create_memory(LEE, None, 5, new)  # listeners change nothing
+    with pytest.raises(ValueError, match="FM"):
+        await st.create_memory(
+            ALICE, None, 5, NewChannel(14_200_000, Mode.USB, tone="tone", tone_hz=88.5)
+        )
+    with pytest.raises(ValueError, match="standard tones"):
+        await st.create_memory(
+            ALICE, None, 5, NewChannel(29_620_000, Mode.FM, tone="tone", tone_hz=88.0)
+        )
+    with pytest.raises(ValueError, match=r"DTCS|tone must be"):
+        await st.create_memory(ALICE, None, 5, NewChannel(29_620_000, Mode.FM, tone="dtcs"))
+    assert (None, 5) not in sim.state.memories
+    saved = await st.create_memory(ALICE, None, 5, new)
+    assert (saved.mode, saved.split, saved.tx_frequency_hz) == ("USB", True, 14_210_000)
+
+
+async def test_new_split_channel_on_the_ic9700_is_stored_as_duplex(bench9700):
+    from radio_web_remote.radios.base import NewChannel
+
+    st, sim = bench9700.station, bench9700.sim
+    opts = st.state.memory_options
+    assert opts["stores"] == "duplex" and "dtcs" in opts["tones"] and "DV" not in opts["modes"]
+    assert opts["banks"]["144"]["max_offset_hz"] == 9_999_900
+    saved = await st.create_memory(
+        ALICE, "430", 9,
+        NewChannel(442_100_000, Mode.FM, shift="split", tx_frequency_hz=447_100_000,
+                   tone="dtcs", dtcs_code="754", dtcs_polarity="NR", name="UHF SPLIT"),
+    )  # fmt: skip
+    assert (saved.bank, saved.duplex, saved.tx_frequency_hz) == ("430", "dup+", 447_100_000)
+    assert (saved.tone, saved.dtcs_code, saved.name) == ("dtcs", "754 NR", "UHF SPLIT")
+    assert (0x02, 9) in sim.state.memories
+    for bad in (
+        NewChannel(146_940_000, Mode.FM, shift="dup-", offset_hz=10_000_000),  # 9.9999 MHz at most
+        NewChannel(147_900_000, Mode.FM, shift="dup+", offset_hz=600_000),  # TX above 148 MHz
+        NewChannel(146_940_000, Mode.FM, shift="dup-", offset_hz=600_050),  # 100 Hz steps
+        NewChannel(146_940_000, Mode.DV),  # D-STAR needs call signs
+        NewChannel(446_000_000, Mode.FM),  # not the 144 bank
+    ):
+        with pytest.raises(ValueError):
+            await st.create_memory(ALICE, "144", 10, bad)
+    assert (0x01, 10) not in sim.state.memories

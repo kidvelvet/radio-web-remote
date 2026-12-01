@@ -136,22 +136,58 @@ def resolve_port(
         raise PortNotFound(f"no serial port with USB serial number {match.usb_serial!r}")
     if match.usb_location:
         hits = [p for p in ports if p.location == match.usb_location]
+        if model and hits and all(_not_this_civ_port(p, model) for p in hits):
+            hits = []  # another radio, or the radio's other port: the location is stale
         if hits:
             return _pick(hits, match, f"USB location {match.usb_location!r}")
-        raise PortNotFound(f"no serial port at USB location {match.usb_location!r}")
+        if not model:
+            raise PortNotFound(f"no serial port at USB location {match.usb_location!r}")
+        # USB locations are not stable: macOS renumbered a bus after a reboot
+        # (34-3.2 became 33-3.2, 2026-12-01). Find the radio by its model instead.
+        try:
+            device = _by_model(ports, match, model)
+        except PortNotFound as exc:
+            raise PortNotFound(
+                f"no {model} at USB location {match.usb_location!r}, and {exc}"
+            ) from None
+        now = next((p.location for p in ports if p.device == device), None)
+        log.warning(
+            "%s is not at USB location %r any more; found it at %r (%s). "
+            "Update match.usb_location in the config, or remove it.",
+            model,
+            match.usb_location,
+            now,
+            device,
+        )
+        return device
     if match.port:
         return match.port
     if model:
-        hits = [p for p in ports if model_of(p) == model]
-        radios = {radio_key(p) for p in hits}
-        if len(radios) == 1:  # one radio (an IC-705 or IC-9700 has two ports)
-            if model == "IC-9700":
-                hits = [p for p in hits if (p.serial_number or "").endswith(" A")] or hits
-            return _pick(hits, match, model)
-        if hits:
-            raise PortNotFound(
-                f"{len(radios)} {model} radios connected; set match.usb_serial "
-                "(radio-web-remote doctor lists them)"
-            )
-        raise PortNotFound(f"no {model} found on USB; check the cable and that it is on")
+        return _by_model(ports, match, model)
     raise PortNotFound("radio has no usb_serial, usb_location or port configured")
+
+
+def _not_this_civ_port(p: PortInfo, model: str) -> bool:
+    """A port that is surely not `model`'s CI-V port (an unnamed adapter may be)."""
+    found = model_of(p)
+    if found is None:
+        return False
+    if found != model:
+        return True
+    return model == "IC-9700" and (p.serial_number or "").endswith(" B")
+
+
+def _by_model(ports: list[PortInfo], match: SerialMatch, model: str) -> str:
+    """The CI-V port of the one connected radio of `model`."""
+    hits = [p for p in ports if model_of(p) == model]
+    radios = {radio_key(p) for p in hits}
+    if len(radios) == 1:  # one radio (an IC-705 or IC-9700 has two ports)
+        if model == "IC-9700":
+            hits = [p for p in hits if (p.serial_number or "").endswith(" A")] or hits
+        return _pick(hits, match, model)
+    if hits:
+        raise PortNotFound(
+            f"{len(radios)} {model} radios connected; set match.usb_serial "
+            "(radio-web-remote doctor lists them)"
+        )
+    raise PortNotFound(f"no {model} found on USB; check the cable and that it is on")

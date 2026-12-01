@@ -20,12 +20,14 @@ from radio_web_remote.protocols.civ.bcd import (
     decode_bcd_le,
     decode_frequency,
     encode_bcd_le,
+    encode_frequency,
 )
 from radio_web_remote.protocols.civ.commands import (
     CivCommand,
     ReplyError,
     decode_dtcs,
     decode_tone_hz,
+    encode_tone_hz,
 )
 
 EMPTY = 0xFF  # select byte of an empty channel (read) or to clear one (write)
@@ -42,6 +44,7 @@ class Bank:
     name: str  # shown to users, e.g. "144"
     low_hz: int
     high_hz: int
+    max_offset_hz: int = 0  # largest duplex offset a channel here can hold (0: no duplex)
 
 
 @dataclass(frozen=True)
@@ -58,8 +61,19 @@ class MemoryLayout:
     tone_freq_byte: int | None = None  # in a block: 3-byte repeater tone, then the TSQL tone
     dtcs_byte: int | None = None  # in a block: 3-byte DTCS code and polarity
     split_in_select: bool = False  # select byte high nibble: 0 split OFF, 1 ON
+    call_signs_byte: int | None = None  # in a block: UR, R1, R2 call signs, 8 characters each
     tone_types: tuple[str, ...] = ("off", "tone", "tsql")
     duplex_types: tuple[str, ...] = ("off", "dup-", "dup+", "rps")
+
+    @property
+    def stores_split(self) -> bool:
+        """A separate TX frequency in a second block (IC-7300)."""
+        return self.split_in_select and self.blocks > 1
+
+    @property
+    def stores_duplex(self) -> bool:
+        """DUP- / DUP+ with an offset (IC-9700)."""
+        return self.duplex_tone_byte is not None and self.duplex_offset_byte is not None
 
     def bank(self, name: str | None) -> Bank | None:
         if not self.banks:
@@ -223,3 +237,78 @@ def rename(
         raise ValueError(f"channel {number} is empty")
     padded = check_name(layout, name).ljust(layout.name_length).encode("ascii")
     return read_request(layout, bank, number) + body[: -layout.name_length] + padded
+
+
+# A new channel's UR call sign on models that store D-STAR call signs; R1 and
+# R2 are left blank. CQCQCQ is what the radios show for a channel not set up
+# for D-STAR (H9700-11).
+DEFAULT_UR = "CQCQCQ"
+
+
+@dataclass(frozen=True)
+class ChannelData:
+    """What a new channel holds, in the layout's own terms (codes, not names)."""
+
+    frequency_hz: int
+    mode_code: int
+    filter_code: int
+    name: str = ""
+    tone: str = "off"  # one of layout.tone_types
+    tone_hz: float = 88.5  # repeater tone (TONE)
+    tsql_hz: float = 88.5  # tone squelch (TSQL)
+    dtcs: bytes = b"\x00\x00\x23"  # code 023, both polarities normal
+    duplex: str = "off"  # one of layout.duplex_types (layouts that store duplex)
+    duplex_offset_hz: int = 0
+    split_tx_hz: int | None = None  # layouts that store split: the TX frequency
+
+
+def write_request(layout: MemoryLayout, bank: Bank | None, number: int, data: ChannelData) -> bytes:
+    """1A 00 + address + contents for a whole channel, written from scratch.
+
+    The byte positions are the ones parse() reads (7300-FM p. 19-11, 9700-CIV
+    p. 14). Data mode is off, the IC-9700's digital squelch and DV code
+    squelch are off, and on the IC-7300 the second block repeats the first
+    with the TX frequency, as the manual recommends even with split off.
+    """
+    check_name(layout, data.name)
+    if data.tone not in layout.tone_types:
+        raise ValueError(f"tone must be one of {', '.join(layout.tone_types)}")
+    if data.duplex != "off" and not layout.stores_duplex:
+        raise ValueError("this radio's memories do not store a repeater shift")
+    if data.duplex not in layout.duplex_types[:3]:  # RPS is for DD mode only
+        raise ValueError("duplex must be off, dup- or dup+")
+    if data.split_tx_hz is not None and not layout.stores_split:
+        raise ValueError("this radio's memories do not store split")
+    tone_code = layout.tone_types.index(data.tone)
+    duplex_code = layout.duplex_types.index(data.duplex)
+
+    def block(hz: int) -> bytes:
+        b = bytearray(layout.block_length)
+        b[0:FREQ_BYTES] = encode_frequency(hz)
+        b[FREQ_BYTES], b[FREQ_BYTES + 1] = data.mode_code, data.filter_code
+        if layout.data_tone_byte is not None:
+            b[layout.data_tone_byte] = tone_code  # data mode (high nibble) off
+        if layout.duplex_tone_byte is not None:
+            b[layout.duplex_tone_byte] = (duplex_code << 4) | tone_code
+        if layout.tone_freq_byte is not None:
+            o = layout.tone_freq_byte
+            b[o : o + 6] = encode_tone_hz(data.tone_hz) + encode_tone_hz(data.tsql_hz)
+        if layout.dtcs_byte is not None:
+            b[layout.dtcs_byte : layout.dtcs_byte + 3] = data.dtcs
+        if layout.duplex_offset_byte is not None:
+            o = layout.duplex_offset_byte
+            if data.duplex_offset_hz % 100:
+                raise ValueError("the repeater offset is stored in steps of 100 Hz")
+            b[o : o + 3] = encode_bcd_le(data.duplex_offset_hz // 100, 3)
+        if layout.call_signs_byte is not None:
+            o = layout.call_signs_byte
+            b[o : o + 24] = (DEFAULT_UR.ljust(8) + " " * 16).encode("ascii")
+        return bytes(b)
+
+    split = data.split_tx_hz is not None
+    select = (0x10 if split else 0x00) if layout.split_in_select else 0x00
+    blocks = block(data.frequency_hz)
+    for _ in range(layout.blocks - 1):
+        blocks += block(data.split_tx_hz if data.split_tx_hz is not None else data.frequency_hz)
+    name = data.name.ljust(layout.name_length).encode("ascii")
+    return read_request(layout, bank, number) + bytes([select]) + blocks + name

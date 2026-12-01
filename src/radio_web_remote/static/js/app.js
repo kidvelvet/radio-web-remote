@@ -5,6 +5,7 @@
 // hidden and page hide, and sends heartbeats while connected.
 
 import { AudioUnavailable, BrowserAudio, canPickSpeaker, isIos, isRadioCodec, listDevices } from "./audio.js";
+import { MemoryWizard } from "./memwizard.js";
 import { Scope } from "./scope.js";
 
 const $ = (id) => document.getElementById(id);
@@ -53,6 +54,7 @@ const app = {
   scope: null, scopeOn: false,
   audio: null, audioMode: null, rxStats: null, txLevel: null,
   mem: { open: false, bank: undefined, channels: null, loading: false, picked: false },
+  wiz: null,
 };
 
 // ---------- formatting ----------
@@ -203,6 +205,7 @@ function onHello(msg) {
 function stopHeartbeat() { if (app.heartbeat) clearInterval(app.heartbeat); app.heartbeat = null; }
 
 function onError(msg) {
+  if (app.wiz && app.wiz.onError(msg)) return;  // shown in the new channel wizard
   // A refused or failed change: drop our optimistic display and show the radio's real state.
   if (["control_denied", "radio", "bad_request"].includes(msg.code) && app.pendingHz != null) {
     app.pendingHz = null;
@@ -392,6 +395,7 @@ function resetMemories() {
   app.mem.picked = false;
   $("mem-list").replaceChildren();
   setText("mem-status", "");
+  if (app.wiz?.isOpen) app.wiz.dlg.close();  // another radio's channels
 }
 
 function renderMemory(s) {
@@ -409,6 +413,7 @@ function renderMemory(s) {
   $("mem-name").maxLength = s.memory_name_length || 16;
   if (app.mem.channels) markCurrentMem();
   else if ($("mem-ch").options.length !== (s.memory_channels || 0)) buildMemChoices();
+  if (app.wiz?.isOpen) app.wiz.render();
 }
 
 function loadMemories(reload) {
@@ -432,11 +437,18 @@ function onMemories(msg) {
 }
 
 function onMemorySaved(ch) {
-  if (!app.mem.channels || ch.bank !== app.mem.bank) return;
-  app.mem.channels[ch.number - 1] = ch;
-  buildMemList();
-  buildMemChoices(ch.number);
+  if (app.mem.channels && ch.bank === app.mem.bank) {
+    app.mem.channels[ch.number - 1] = ch;
+    buildMemList();
+    buildMemChoices(ch.number);
+  }
+  if (app.wiz && app.wiz.onSaved(ch)) {  // not in #msg: that line is for problems
+    setText("mem-status", `Memory ${ch.number}${ch.name ? ` (${ch.name})` : ""} saved to the radio.`);
+  }
 }
+
+// A new channel can be made in an empty one where the radio's table allows it.
+function canCreateMemory() { return !!app.state?.memory_options?.stores; }
 
 function memTags(c) {
   const tags = [];
@@ -448,17 +460,50 @@ function memTags(c) {
 }
 
 function buildMemList() {
-  const used = app.mem.channels.filter((c) => !c.empty);
-  setText("mem-status", used.length
-    ? `${used.length} of ${app.mem.channels.length} channels in use. Tap one to use it.`
-    : "No channels stored yet.");
-  $("mem-list").replaceChildren(...used.map((c) => {
-    const span = (cls, text) => {
-      const e = document.createElement("span");
-      e.className = cls;
-      e.textContent = text;
-      return e;
-    };
+  const chans = app.mem.channels;
+  const used = chans.filter((c) => !c.empty);
+  const canNew = canCreateMemory();
+  const tail = canNew ? " Tap an empty one to add a repeater, split or simplex channel." : "";
+  setText("mem-status", (used.length
+    ? `${used.length} of ${chans.length} channels in use. Tap one to use it.`
+    : "No channels stored yet.") + tail);
+  const span = (cls, text) => {
+    const e = document.createElement("span");
+    e.className = cls;
+    e.textContent = text;
+    return e;
+  };
+  // A run of empty channels is one row: the list stays short on a phone.
+  const gapRow = (first, last) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "gap";
+    b.dataset.empty = String(first);
+    const tags = span("tags", "");
+    tags.append(span("tag dim", "+ New"));
+    b.append(span("num", String(first)), span("name", first === last ? "Empty" : `Empty, ${first} to ${last}`), tags);
+    b.setAttribute("aria-label", first === last ? `Channel ${first} is empty: add a channel`
+      : `Channels ${first} to ${last} are empty: add a channel`);
+    b.addEventListener("click", () => app.wiz.open(app.mem.bank, first));
+    const li = document.createElement("li");
+    li.append(b);
+    return li;
+  };
+  const rows = [];
+  for (let i = 0; i < chans.length; i++) {
+    if (chans[i].empty) {
+      let j = i;
+      while (j + 1 < chans.length && chans[j + 1].empty) j++;
+      if (canNew) rows.push(gapRow(chans[i].number, chans[j].number));
+      i = j;
+      continue;
+    }
+    rows.push(chanRow(chans[i]));
+  }
+  $("mem-list").replaceChildren(...rows);
+  markCurrentMem();
+
+  function chanRow(c) {
     const b = document.createElement("button");
     b.type = "button";
     b.dataset.ch = String(c.number);
@@ -471,8 +516,7 @@ function buildMemList() {
     const li = document.createElement("li");
     li.append(b);
     return li;
-  }));
-  markCurrentMem();
+  }
 }
 
 function markCurrentMem() {
@@ -506,6 +550,7 @@ function fillMemName() {
 }
 
 function wireMemory() {
+  app.wiz = new MemoryWizard({ send, state: () => app.state, channels: () => app.mem.channels, fmtHz });
   const showList = (open) => {
     app.mem.open = open;
     $("mem-show").setAttribute("aria-expanded", String(open));

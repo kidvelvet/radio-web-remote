@@ -131,3 +131,90 @@ def test_tsql_channel_reports_the_tsql_frequency():
     body[6 + 8] = 0x02  # duplex off, TSQL
     m = mem.parse(L9700, VHF, 2, bytes(body))
     assert (m.tone, m.tone_hz, m.duplex, m.tx_frequency_hz) == ("tsql", 88.5, "off", None)
+
+
+# -- new channels, written from scratch (7300-FM p. 19-11, 9700-CIV p. 14) ---
+
+
+def test_tone_and_dtcs_encoders():
+    from radio_web_remote.protocols.civ.commands import (
+        CTCSS_TONES,
+        decode_dtcs,
+        decode_tone_hz,
+        encode_dtcs,
+        encode_tone_hz,
+    )
+
+    assert len(CTCSS_TONES) == 50 and len(set(CTCSS_TONES)) == 50
+    assert encode_tone_hz(88.5) == _h("00 08 85")
+    assert encode_tone_hz(254.1) == _h("00 25 41")
+    assert all(decode_tone_hz(encode_tone_hz(t)) == t for t in CTCSS_TONES)
+    with pytest.raises(ValueError):
+        encode_tone_hz(88.0)  # not a standard tone
+    assert encode_dtcs("023") == _h("00 00 23")
+    assert encode_dtcs("754", "NR") == _h("01 07 54")
+    assert decode_dtcs(encode_dtcs("754", "RN")) == "754 RN"
+    for code, pol in (("028", "NN"), ("23", "NN"), ("023", "XX")):
+        with pytest.raises(ValueError):
+            encode_dtcs(code, pol)
+
+
+def test_ic7300_new_simplex_channel_bytes():
+    data = mem.ChannelData(29_600_000, 0x05, 0x01, name="SIMPLEX")
+    block = "00 00 60 29 00 05 01 00 00 08 85 00 08 85"
+    assert mem.write_request(L7300, None, 5, data) == _h(
+        "1a 00 00 05 00 " + block + " " + block + " 53 49 4d 50 4c 45 58 20 20 20"
+    )
+
+
+def test_ic7300_new_split_channel_reads_back():
+    data = mem.ChannelData(
+        29_620_000, 0x05, 0x01, name="TEST 10M", tone="tone", tone_hz=162.2,
+        tsql_hz=162.2, split_tx_hz=29_520_000,
+    )  # fmt: skip
+    write = mem.write_request(L7300, None, 1, data)
+    assert write[4] == 0x10  # split ON, select memory OFF
+    m = mem.parse(L7300, None, 1, write)
+    assert (m.frequency_hz, m.split, m.tx_frequency_hz) == (29_620_000, True, 29_520_000)
+    assert (m.tone, m.tone_hz, m.name, m.data_mode) == ("tone", 162.2, "TEST 10M", False)
+
+
+def test_ic9700_new_repeater_channel_bytes():
+    data = mem.ChannelData(
+        146_940_000, 0x05, 0x01, name="RPT TEST", tone="tone", tone_hz=123.0,
+        tsql_hz=123.0, duplex="dup-", duplex_offset_hz=600_000,
+    )  # fmt: skip
+    write = mem.write_request(L9700, VHF, 2, data)
+    assert write == _h(
+        "1a 00 01 00 02 00"
+        " 00 00 94 46 01 05 01 00 11 00 00 12 30 00 12 30 00 00 23 00 00 60 00"
+        " 43 51 43 51 43 51 20 20" + " 20" * 16 + " 52 50 54 20 54 45 53 54" + " 20" * 8
+    )
+    m = mem.parse(L9700, VHF, 2, write)
+    assert (m.duplex, m.duplex_offset_hz, m.tx_frequency_hz) == ("dup-", 600_000, 146_340_000)
+
+
+def test_ic9700_new_dtcs_channel():
+    data = mem.ChannelData(
+        446_100_000, 0x05, 0x01, tone="dtcs", dtcs=_h("00 07 54"), duplex="dup+",
+        duplex_offset_hz=5_000_000,
+    )  # fmt: skip
+    m = mem.parse(L9700, L9700.bank("430"), 7, mem.write_request(L9700, L9700.bank("430"), 7, data))
+    assert (m.tone, m.dtcs_code, m.tx_frequency_hz) == ("dtcs", "754", 451_100_000)
+
+
+def test_new_channel_needs_what_the_layout_stores():
+    with pytest.raises(ValueError):  # the IC-7300 stores a repeater as split, not duplex
+        mem.write_request(L7300, None, 1, mem.ChannelData(29_620_000, 5, 1, duplex="dup-"))
+    with pytest.raises(ValueError):  # the IC-9700 stores no second block
+        mem.write_request(L9700, VHF, 1, mem.ChannelData(146_940_000, 5, 1, split_tx_hz=1))
+    with pytest.raises(ValueError):  # no DTCS on the IC-7300
+        mem.write_request(L7300, None, 1, mem.ChannelData(29_620_000, 5, 1, tone="dtcs"))
+    with pytest.raises(ValueError):  # RPS is for DD
+        mem.write_request(L9700, VHF, 1, mem.ChannelData(146_940_000, 5, 1, duplex="rps"))
+    with pytest.raises(ValueError):  # offsets in 100 Hz steps
+        mem.write_request(
+            L9700, VHF, 1, mem.ChannelData(146_940_000, 5, 1, duplex="dup-", duplex_offset_hz=650)
+        )
+    with pytest.raises(ValueError):
+        mem.write_request(L7300, None, 1, mem.ChannelData(29_620_000, 5, 1, name="café"))

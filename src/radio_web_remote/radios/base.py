@@ -10,6 +10,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
+from typing import Any
 
 
 class Mode(Enum):
@@ -150,6 +151,34 @@ class RadioBlank(RadioBadReply):
     """The radio shows no frequency: memory mode on an empty channel."""
 
 
+class MemoryInUse(RadioError):
+    """A new channel was asked for on a channel that holds one already."""
+
+
+SHIFTS = ("simplex", "dup-", "dup+", "split")
+
+
+@dataclass(frozen=True)
+class NewChannel:
+    """A memory channel to create, in radio-neutral terms.
+
+    shift: "simplex"; "dup-" / "dup+" with offset_hz (a repeater); or
+    "split" with tx_frequency_hz. A driver stores it the way its radio can
+    (the IC-7300 stores a repeater as split, the IC-9700 a split as duplex)."""
+
+    frequency_hz: int
+    mode: Mode
+    filter: int = 1
+    shift: str = "simplex"
+    offset_hz: int = 0
+    tx_frequency_hz: int | None = None
+    tone: str = "off"  # "off", "tone", "tsql", "dtcs"
+    tone_hz: float | None = None
+    dtcs_code: str | None = None
+    dtcs_polarity: str = "NN"
+    name: str = ""
+
+
 @dataclass(frozen=True, slots=True)
 class ToneSetting:
     mode: str  # "off", "tone", "tsql", "dtcs"
@@ -275,6 +304,18 @@ class RadioDriver(ABC):
 
     def memory_name_length(self) -> int:
         return 0
+
+    def memory_options(self) -> dict[str, Any]:
+        """What a new channel may hold, for the page's wizard; {} if none can be made."""
+        return {}
+
+    async def create_memory(
+        self, bank: str | None, number: int, channel: NewChannel
+    ) -> MemoryChannel:
+        """Write a new channel into an empty one; MemoryInUse if it is not empty.
+
+        Returns the channel as the radio now holds it. The VFO is not touched."""
+        raise Unsupported(f"{self.model_name} has no documented memory write")
 
     async def read_memory(self, bank: str | None, number: int) -> MemoryChannel:
         raise Unsupported(f"{self.model_name} has no documented memory read")

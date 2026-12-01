@@ -38,10 +38,12 @@ from radio_web_remote.radios.base import (
     Feature,
     Level,
     MemoryChannel,
+    MemoryInUse,
     Meter,
     MeterReading,
     Mode,
     ModeSetting,
+    NewChannel,
     RadioBadReply,
     RadioBlank,
     RadioDriver,
@@ -707,6 +709,150 @@ class IcomCivDriver(RadioDriver):
             write = mem.rename(layout, bank, number, reply.payload, name)
             await self._transact(CivCommand.MEMORY_CONTENTS, write, False)
             reply = await self._read_memory_frame(layout, bank, number)
+        return self._channel(layout, bank, number, reply.payload)
+
+    # -- new channels ------------------------------------------------------
+    # Modes a new channel may use: D-STAR modes need call signs set up first.
+    _NO_NEW_CHANNEL = frozenset({Mode.DV, Mode.DD})
+
+    def memory_options(self) -> dict[str, Any]:
+        spec = self.model.memory
+        if spec is None or Feature.MEMORY not in self.features:
+            return {}
+        lay = spec.layout
+        return {
+            "modes": [m.value for m in self.model.modes if m not in self._NO_NEW_CHANNEL],
+            "filters": sorted(self.model.filters),
+            "tones": list(lay.tone_types),
+            "tone_hz": list(cmd.CTCSS_TONES),
+            "dtcs_polarities": list(cmd.DTCS_POLARITIES),
+            # How the radio stores a shift: "split" (a TX frequency) or "duplex" (an offset).
+            "stores": "duplex" if lay.stores_duplex else "split" if lay.stores_split else None,
+            "max_hz": self.model.max_encodable_hz,
+            "banks": {
+                b.name: {"low_hz": b.low_hz, "high_hz": b.high_hz, "max_offset_hz": b.max_offset_hz}
+                for b in lay.banks
+            },
+        }
+
+    def _new_channel_data(
+        self, layout: mem.MemoryLayout, bank: mem.Bank | None, ch: NewChannel
+    ) -> mem.ChannelData:
+        """The radio-neutral request in this layout's terms; ValueError if it cannot hold it."""
+        name = self.model.name
+        if ch.mode in self._NO_NEW_CHANNEL or ch.mode not in self.model.modes:
+            raise ValueError(f"a new {name} channel cannot use {ch.mode.value}")
+        if ch.filter not in self.model.filters:
+            choices = ", ".join(str(n) for n in sorted(self.model.filters))
+            raise ValueError(f"filter must be one of {choices}")
+
+        def check_hz(hz: int, what: str) -> None:
+            if isinstance(hz, bool) or not 0 < hz <= self.model.max_encodable_hz:
+                raise ValueError(f"{what} {hz} Hz is outside what the {name} can store")
+            if bank is not None and not bank.low_hz <= hz <= bank.high_hz:
+                raise ValueError(f"{what} must be in the {bank.name} MHz band")
+
+        rx = ch.frequency_hz
+        check_hz(rx, "the receive frequency")
+        if ch.shift == "simplex":
+            tx = None
+        elif ch.shift in ("dup-", "dup+"):
+            if isinstance(ch.offset_hz, bool) or ch.offset_hz <= 0:
+                raise ValueError("a repeater needs an offset above 0")
+            tx = rx + ch.offset_hz if ch.shift == "dup+" else rx - ch.offset_hz
+        elif ch.shift == "split":
+            if ch.tx_frequency_hz is None or ch.tx_frequency_hz == rx:
+                raise ValueError("a split channel needs a TX frequency other than the receive one")
+            tx = ch.tx_frequency_hz
+        else:
+            raise ValueError("shift must be simplex, dup-, dup+ or split")
+        if tx is not None:
+            check_hz(tx, "the TX frequency")
+
+        duplex, offset, split_tx = "off", 0, None
+        if tx is not None and layout.stores_duplex:
+            assert bank is not None  # duplex layouts here have banks
+            duplex, offset = ("dup+" if tx > rx else "dup-"), abs(tx - rx)
+            if offset % 100:
+                raise ValueError(f"the {name} stores the TX shift in steps of 100 Hz")
+            if offset > bank.max_offset_hz:
+                raise ValueError(
+                    f"the {name} shifts TX by {bank.max_offset_hz / 1e6:.4f} MHz at most"
+                    f" in the {bank.name} MHz band"
+                )
+        elif tx is not None and layout.stores_split:
+            split_tx = tx
+        elif tx is not None:
+            raise ValueError(f"{name} memories cannot store a TX frequency")
+
+        tone_hz = tsql_hz = 88.5
+        dtcs = b"\x00\x00\x23"
+        if ch.tone != "off":
+            if ch.mode is not Mode.FM:
+                raise ValueError("tones are for FM channels")
+            if ch.tone not in layout.tone_types:
+                raise ValueError(f"tone must be one of {', '.join(layout.tone_types)}")
+            if ch.tone == "dtcs":
+                dtcs = cmd.encode_dtcs(ch.dtcs_code or "", ch.dtcs_polarity)
+            else:
+                if ch.tone_hz is None:
+                    raise ValueError("pick the tone frequency")
+                cmd.encode_tone_hz(ch.tone_hz)  # one of the standard tones
+                tone_hz = tsql_hz = ch.tone_hz  # either type then uses the same tone
+        return mem.ChannelData(
+            frequency_hz=rx,
+            mode_code=self.model.modes[ch.mode].value,
+            filter_code=self.model.filters[ch.filter].value,
+            name=mem.check_name(layout, ch.name),
+            tone=ch.tone,
+            tone_hz=tone_hz,
+            tsql_hz=tsql_hz,
+            dtcs=dtcs,
+            duplex=duplex,
+            duplex_offset_hz=offset,
+            split_tx_hz=split_tx,
+        )
+
+    async def create_memory(
+        self, bank: str | None, number: int, channel: NewChannel
+    ) -> MemoryChannel:
+        """Read the channel (it must be empty), write it whole with 1A 00, read it back.
+
+        Nothing else changes: the VFO and the radio's mode stay as they are."""
+        layout = self._memory()
+        b = layout.bank(bank)
+        mem.address(layout, b, number)  # checks the number
+        data = self._new_channel_data(layout, b, channel)
+        write = mem.write_request(layout, b, number, data)
+        return await self._create_memory(layout, b, number, data, write)
+
+    @_reads
+    async def _create_memory(
+        self,
+        layout: mem.MemoryLayout,
+        bank: mem.Bank | None,
+        number: int,
+        data: mem.ChannelData,
+        write: bytes,
+    ) -> MemoryChannel:
+        reply = await self._read_memory_frame(layout, bank, number)
+        if not mem.parse(layout, bank, number, reply.payload).empty:
+            raise MemoryInUse(f"memory {number} is not empty: pick an empty channel")
+        await self._transact(CivCommand.MEMORY_CONTENTS, write, False)
+        reply = await self._read_memory_frame(layout, bank, number)
+        got = mem.parse(layout, bank, number, reply.payload)
+        want_tx = data.split_tx_hz
+        if data.duplex != "off":
+            sign = 1 if data.duplex == "dup+" else -1
+            want_tx = data.frequency_hz + sign * data.duplex_offset_hz
+        if (
+            got.empty
+            or got.frequency_hz != data.frequency_hz
+            or got.tx_frequency_hz != want_tx
+            or got.tone != data.tone
+            or got.name != data.name.rstrip(" ")
+        ):
+            raise RadioBadReply(f"memory {number} reads back different from what was written")
         return self._channel(layout, bank, number, reply.payload)
 
     # -- PTT -------------------------------------------------------------

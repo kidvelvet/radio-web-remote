@@ -93,6 +93,20 @@ async def test_silent_codec_and_missing_radio():
     assert r2.failed and "no serial port with USB serial number" in r2.findings[0].text
 
 
+async def test_stale_usb_location_is_found_and_reported():
+    """macOS renumbered a USB bus after a reboot (2026-12-01): the radio moved."""
+    sim = IcomSimulator(IC705)
+    rc = RadioConfig(id="ic705", driver="icom.ic705", match=SerialMatch(usb_location="34-3.2"))
+    r = doctor.Report()
+    await doctor.check_radio(
+        r, rc, [IC705_B, IC705_A], CODECS, _sim_factory(sim), listen_audio=lambda i: 0.2
+    )
+    assert not r.failed
+    assert any("serial port /dev/cu.usbmodem101" in f.text for f in r.findings)
+    stale = next(f for f in r.findings if "not at USB location '34-3.2'" in f.text)
+    assert stale.level == "warn" and stale.fix and 'usb_location: "0-1.2"' in stale.fix
+
+
 async def test_unanswering_radio_fails_with_a_fix():
     sim = IcomSimulator(IC705, silent=True)
     rc = RadioConfig(id="ic705", driver="icom.ic705", match=SerialMatch(port="/dev/cu.usbmodem101"))
