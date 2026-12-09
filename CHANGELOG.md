@@ -17,6 +17,13 @@
 - `doctor` names the config file in its fixes, and says to run `init` when
   there is no file or a radio is not configured yet.
 
+### Fixed
+
+- `init`, `serve` and `doctor` wait at most 3 s for the computer's own name
+  to resolve when listing its addresses for the certificate. A name that
+  did not resolve took over a minute on GitHub's macOS runners; the network
+  interfaces already give the addresses phones use.
+
 ## 0.1.5 (2026-12-01)
 
 ### Added

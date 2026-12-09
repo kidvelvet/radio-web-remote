@@ -21,6 +21,7 @@ import os
 import re
 import socket
 import subprocess
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -98,15 +99,33 @@ def _interface_addresses() -> set[IPAddr]:
     return set()
 
 
+HOSTNAME_LOOKUP_S = 3.0
+
+
+def _hostname_addresses(timeout: float = HOSTNAME_LOOKUP_S) -> set[IPAddr]:
+    """The hostname's addresses, giving up after `timeout`. Looking up a name
+    that does not resolve took over a minute on GitHub's macOS runners
+    (2026-12-09); the interfaces above already give the addresses that matter."""
+    found: set[IPAddr] = set()
+
+    def look() -> None:
+        with contextlib.suppress(OSError):
+            for info in socket.getaddrinfo(socket.gethostname(), None):
+                with contextlib.suppress(ValueError):
+                    found.add(ipaddress.ip_address(str(info[4][0]).split("%")[0]))
+
+    t = threading.Thread(target=look, name="hostname-lookup", daemon=True)
+    t.start()
+    t.join(timeout)
+    return set(found) if not t.is_alive() else set()
+
+
 def local_addresses() -> set[IPAddr]:
     """This host's addresses, without extra dependencies: every interface (from ip/ifconfig),
     the hostname's addresses, and the default-route address."""
     found: set[IPAddr] = {ipaddress.ip_address("127.0.0.1"), ipaddress.ip_address("::1")}
     found |= _interface_addresses()
-    with contextlib.suppress(OSError):
-        for info in socket.getaddrinfo(socket.gethostname(), None):
-            with contextlib.suppress(ValueError):
-                found.add(ipaddress.ip_address(str(info[4][0]).split("%")[0]))
+    found |= _hostname_addresses()
     # The address of the default route: connect() on UDP sends nothing.
     for family, probe in ((socket.AF_INET, "192.0.2.1"), (socket.AF_INET6, "2001:db8::1")):
         with contextlib.suppress(OSError), socket.socket(family, socket.SOCK_DGRAM) as s:

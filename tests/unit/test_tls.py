@@ -251,3 +251,21 @@ def test_ca_gone_but_its_server_certificate_left_is_not_replaced_silently(tmp_pa
     (d / "ca.crt").unlink()
     with pytest.raises(ConfigError, match="is missing from"):
         tls.ensure_certificates(cfg, tmp_path)
+
+
+def test_a_hostname_lookup_that_hangs_is_given_up(monkeypatch):
+    """GitHub's macOS runners took over a minute to look up their own name (2026-12-09)."""
+    import threading
+    import time
+
+    release = threading.Event()
+
+    def stuck(*a, **k):
+        release.wait(5)
+        return []
+
+    monkeypatch.setattr(tls.socket, "getaddrinfo", stuck)
+    t0 = time.monotonic()
+    assert tls._hostname_addresses(timeout=0.2) == set()
+    assert time.monotonic() - t0 < 2
+    release.set()

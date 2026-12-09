@@ -1,6 +1,7 @@
 """init writes config.yaml with the radios it finds, and adds radios connected later."""
 
 import io
+import ipaddress
 
 import pytest
 
@@ -89,6 +90,10 @@ def _init(tmp_path, monkeypatch, ports, *extra):
     monkeypatch.setattr("sys.stdin", io.StringIO("a-good-password-123\n"))
     monkeypatch.setattr("radio_web_remote.devices.serial_ports.list_serial_ports", lambda: ports)
     monkeypatch.chdir(tmp_path)  # no ./config.yaml from the checkout
+    monkeypatch.setattr(  # the certificate's addresses: no lookups (slow on CI macOS)
+        "radio_web_remote.security.tls.local_addresses",
+        lambda: {ipaddress.ip_address("127.0.0.1")},
+    )
     monkeypatch.delenv("RADIO_WEB_REMOTE_CONFIG", raising=False)
     argv = ["init", "--data-dir", str(tmp_path / "data"), "--username", "admin"]
     return cli.main([*argv, "--password-stdin", *extra])
