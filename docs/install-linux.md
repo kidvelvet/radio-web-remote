@@ -28,7 +28,8 @@ curl -fsSL https://raw.githubusercontent.com/kidvelvet/radio-web-remote/main/pac
 ```
 
 This puts the program in `~/.local/opt/radio-web-remote` and the command in
-`~/.local/bin`. Run it again to upgrade. Prefer pipx? `pipx install <release wheel URL>`
+`~/.local/bin`. Run it again to upgrade
+([Upgrading](../README.md#upgrading)). Prefer pipx? `pipx install <release wheel URL>`
 gives you the same command; add the service yourself from
 [packaging/systemd/](../packaging/systemd/).
 
@@ -42,11 +43,13 @@ radio-web-remote init
 radio-web-remote doctor
 ```
 
-`init` creates the admin account and the local certificate authority.
-`doctor` finds the radio, checks the CI-V link and audio, and prints a
-`radios:` entry to paste into `~/.local/share/radio-web-remote/config.yaml`
-(see [config.example.yaml](../config.example.yaml)). Set up the radio's menus
-first: [radio-setup.md](radio-setup.md).
+Connect the radios and switch them on first. `init` creates the admin
+account and the local certificate authority, and writes
+`~/.local/share/radio-web-remote/config.yaml` with the radios it finds
+(other settings: [config.example.yaml](../config.example.yaml)). Run it again
+after connecting another radio to add it. `doctor` checks the CI-V link and
+audio of each radio. Set up the radio's menus first:
+[radio-setup.md](radio-setup.md).
 
 ## 4. Run it as a service
 

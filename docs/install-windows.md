@@ -36,7 +36,8 @@ irm https://raw.githubusercontent.com/kidvelvet/radio-web-remote/main/packaging/
 ```
 
 This installs into `%LOCALAPPDATA%\Programs\radio-web-remote` and adds it to
-your PATH. Open a new terminal afterwards. Run it again to upgrade.
+your PATH. Open a new terminal afterwards. Run it again to upgrade
+([Upgrading](../README.md#upgrading) says how to restart the server).
 
 ## 3. First run
 
@@ -48,8 +49,10 @@ radio-web-remote init
 radio-web-remote doctor
 ```
 
-`doctor` finds the radio and prints a `radios:` entry for
-`%LOCALAPPDATA%\radio-web-remote\config.yaml`. Set up the radio's menus first:
+Connect the radios and switch them on first. `init` writes
+`%LOCALAPPDATA%\radio-web-remote\config.yaml` with the radios it finds; run
+it again after connecting another radio to add it. `doctor` checks each
+radio. Set up the radio's menus first:
 [radio-setup.md](radio-setup.md). On Windows the codec shows as a generic
 "USB Audio CODEC"; with more than one radio, set each radio's audio devices
 by index (`radio-web-remote audio devices`). An index is a plain number, such

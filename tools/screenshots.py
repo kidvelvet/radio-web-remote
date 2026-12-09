@@ -38,7 +38,17 @@ def main() -> None:
     base = [sys.executable, "-m", "radio_web_remote"]
     common = ["--config", str(cfg), "--data-dir", str(d)]
     subprocess.run(
-        [*base, "init", *common, "--username", "demo", "--callsign", "N0CALL", "--password-stdin"],
+        [
+            *base,
+            "init",
+            *common,
+            "--no-radios",
+            "--username",
+            "demo",
+            "--callsign",
+            "N0CALL",
+            "--password-stdin",
+        ],
         input=pw + "\n",
         text=True,
         check=True,

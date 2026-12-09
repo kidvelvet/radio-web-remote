@@ -142,15 +142,62 @@ def _store(args: argparse.Namespace) -> Any:
     return UserStore(users_db(_data_dir(args)))
 
 
+def _init_config(args: argparse.Namespace, cfg: Any) -> bool:
+    """Write config.yaml if there is none, and add radios connected since. True if written."""
+    from radio_web_remote.config import find_config_file
+    from radio_web_remote.config_radios import (
+        CannotEdit,
+        add_radios_to_file,
+        entries_yaml,
+        radio_ids,
+        unconfigured_radios,
+    )
+    from radio_web_remote.devices.serial_ports import list_serial_ports
+
+    source = find_config_file(args.config, _data_dir_arg(args))
+    target = source or _data_dir(args) / "config.yaml"
+    try:
+        ports = list_serial_ports()
+    except Exception:  # no serial support here: write the file without radios
+        ports = []
+    found = unconfigured_radios(cfg, ports)
+    written = False
+    if source is None or found:
+        try:
+            ids = add_radios_to_file(target, found, cfg)
+        except (CannotEdit, OSError) as exc:
+            print(f"Config: {target}")
+            print(f"  Could not add the radios found ({exc}). Add them under `radios:`:")
+            ids = radio_ids(found, {rc.id for rc in cfg.radios})
+            print(entries_yaml(found, ids, "    "), end="")
+            return False
+        written = True
+        print(f"Config: {'wrote' if source is None else 'updated'} {target}")
+        for r, rid in zip(found, ids, strict=True):
+            print(f"  added {r.model} as {rid!r} (port {r.device})")
+        if source is not None:
+            print(f"  the file as it was is in {target.name}.bak")
+    else:
+        print(f"Config: {target}")
+    if not cfg.radios and not found:
+        print(
+            "  No radio found on USB. Connect each radio and switch it on, "
+            "then run `radio-web-remote init` again to add it."
+        )
+    return written
+
+
 def _cmd_init(args: argparse.Namespace) -> int:
     from radio_web_remote.security.tls import ensure_certificates, wanted_sans
     from radio_web_remote.security.users import UserError
     from radio_web_remote.station.tx_controller import Role
 
-    cfg = load_config(args.config, _data_dir_arg(args))
     if args.password_stdin and not args.username:
         print("error: --password-stdin needs --username", file=sys.stderr)
         return 1
+    cfg = load_config(args.config, _data_dir_arg(args))
+    if not args.no_radios and _init_config(args, cfg):
+        cfg = load_config(args.config, _data_dir_arg(args))
     store = _store(args)
     if store.count_admins() == 0:
         username = args.username or input("Admin username: ").strip()
@@ -333,11 +380,18 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--config", help="path to config.yaml", **kw)
         sp.add_argument("--data-dir", help="state folder (default: per-OS app data folder)", **kw)
 
-    init = sub.add_parser("init", help="first run: create the admin account and certificates")
+    init = sub.add_parser(
+        "init", help="first run: admin account, certificates, and config.yaml with the radios found"
+    )
     common(init)
     init.add_argument("--username")
     init.add_argument("--callsign")
     init.add_argument("--password-stdin", action="store_true", help="read the password from stdin")
+    init.add_argument(
+        "--no-radios",
+        action="store_true",
+        help="do not look for radios or add them to config.yaml",
+    )
     init.set_defaults(func=_cmd_init)
 
     user = sub.add_parser("user", help="manage accounts")

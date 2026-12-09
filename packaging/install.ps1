@@ -135,7 +135,7 @@ param([switch]$Service, [switch]$Uninstall)
 
     Write-Host ""
     Write-Host "Next (open a new terminal so the PATH change applies):"
-    Write-Host "  radio-web-remote init      # first time: admin account and certificates"
+    Write-Host "  radio-web-remote init      # first time: admin account, certificates, config.yaml"
     Write-Host "  radio-web-remote doctor    # finds the radio and says what to fix"
     if (-not $Service) { Write-Host "  radio-web-remote serve     # or run this again with -Service" }
 } $Service.IsPresent $Uninstall.IsPresent

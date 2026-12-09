@@ -170,6 +170,9 @@ def test_init_with_password_on_stdin_needs_no_callsign(tmp_path, monkeypatch, ca
     from radio_web_remote import cli
 
     monkeypatch.setattr("sys.stdin", io.StringIO("a-good-password-123\n"))
+    monkeypatch.setattr(
+        "radio_web_remote.devices.serial_ports.list_serial_ports", lambda: []
+    )  # radios on the test computer stay out of it
     cfg = tmp_path / "c.yaml"
     cfg.write_text("server:\n  bind_address: 127.0.0.1\n")
     rc = cli.main(

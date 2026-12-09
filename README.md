@@ -71,9 +71,11 @@ The core is vendor-neutral; other makers can be added
    irm https://raw.githubusercontent.com/kidvelvet/radio-web-remote/main/packaging/install.ps1 | iex
    ```
 
-   Run the same line again to upgrade.
+   To upgrade later, see [Upgrading](#upgrading).
 
-3. First run, then let `doctor` find the radio and say what to fix:
+3. Connect each radio by USB and switch it on. Then the first run, which
+   makes the admin account and writes `config.yaml` with the radios it
+   finds, and `doctor`, which checks each one and says what to fix:
 
    ```bash
    radio-web-remote init
@@ -82,6 +84,10 @@ The core is vendor-neutral; other makers can be added
    ```bash
    radio-web-remote doctor
    ```
+
+   `init` prints where `config.yaml` is (on macOS in
+   `~/Library/Application Support/radio-web-remote`, a folder Finder
+   hides). Connect another radio later and run `init` again to add it.
 
 4. Add members:
 
@@ -119,6 +125,29 @@ another computer.
 
 Away from home: [docs/vpn.md](docs/vpn.md). Problems:
 [docs/troubleshooting.md](docs/troubleshooting.md).
+
+## Upgrading
+
+Run the same install line again: the `curl` line on Linux and macOS, the
+`irm` line on Windows. It installs the latest release over the old one.
+Your settings, accounts and certificates are in the data folder, which the
+installer never touches, so phones keep working.
+
+A server that is running keeps the old version until it restarts:
+
+- **Linux, started at login (`--service`):** the installer restarts it.
+- **Windows, started at logon (`-Service`):** the installer stops it before
+  upgrading and starts it again afterwards.
+- **macOS, started at login (`--service`):** close the server's Terminal
+  window, then open it again from Login Items, or double-click
+  `~/.local/opt/radio-web-remote/radio-web-remote.command`.
+- **Started by hand with `radio-web-remote serve`:** stop it with Ctrl+C and
+  start it again. On Windows, stop it before upgrading: Windows does not let
+  the installer replace a program that is running.
+
+Then run `radio-web-remote --version` to check the new version, and
+[CHANGELOG.md](CHANGELOG.md) says what changed. If a release says to run
+`init` or `doctor` again, do that before you start the server.
 
 ## Try it without a radio
 

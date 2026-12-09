@@ -25,12 +25,10 @@ from radio_web_remote import __version__
 from radio_web_remote.audio.devices import CODEC_NAME, AudioDevice, AudioDeviceError, resolve
 from radio_web_remote.config import Config, RadioConfig
 from radio_web_remote.devices.serial_ports import (
-    DRIVER_FOR,
     PortInfo,
     PortNotFound,
     model_for_driver,
     model_of,
-    radio_key,
     resolve_port,
 )
 from radio_web_remote.transport.base import ByteTransport
@@ -91,25 +89,40 @@ def check_host(report: Report) -> None:
 
 
 def check_config(
-    report: Report, cfg: Config | None, source: Path | None, error: str | None
+    report: Report,
+    cfg: Config | None,
+    source: Path | None,
+    error: str | None,
+    target: Path | None = None,
 ) -> None:
+    """target: where `init` writes config.yaml when there is none."""
     t = "Configuration"
     if error:
         report.add(
             "fail",
             t,
             f"config does not load: {error}",
-            "Fix the config file, then run `radio-web-remote config check`.",
+            f"Fix {source or 'the config file'}, then run `radio-web-remote config check`.",
         )
         return
     assert cfg is not None
-    report.add("ok", t, f"loaded from {source}" if source else "no config file: built-in defaults")
+    if source:
+        report.add("ok", t, f"loaded from {source}")
+    else:
+        report.add(
+            "warn",
+            t,
+            "no config file: built-in defaults",
+            f"Run `radio-web-remote init`: it writes {target or 'config.yaml'} "
+            "with the radios it finds.",
+        )
     if not cfg.radios:
         report.add(
             "warn",
             t,
             "no radios configured",
-            'Add the radio under `radios:` (see "Not configured yet").',
+            "Connect each radio and switch it on, then run `radio-web-remote init` "
+            f"to add it to {source or target or 'config.yaml'}.",
         )
     from radio_web_remote.radios import registry
 
@@ -274,36 +287,22 @@ def check_audio(report: Report, devices: list[AudioDevice]) -> None:
         report.add("info", t, f"{d.index}: {d.name}  in {d.inputs}  out {d.outputs}  {d.host_api}")
 
 
-def suggest_radios(report: Report, cfg: Config, ports: list[PortInfo]) -> None:
-    """Config snippets for detected radios that no radio entry matches."""
-    by_device = {p.device: p for p in ports}
-    configured: set[str] = set()
-    for rc in cfg.radios:
-        with contextlib.suppress(PortNotFound):
-            device = resolve_port(rc.match, ports, model_for_driver(rc.driver))
-            if device in by_device:
-                configured.add(radio_key(by_device[device]))
-    seen: set[str] = set()
-    for p in sorted(ports, key=lambda p: p.device):
-        model = model_of(p)
-        if not model or not p.serial_number:
-            continue
-        key = radio_key(p)
-        if key in configured or key in seen:
-            continue  # configured already, or the radio's second port
-        serial = p.serial_number
-        if model == "IC-9700" and not serial.endswith(" A"):
-            continue  # IC-9700: port A carries CI-V (Basic Manual 8-16); wait for it
-        seen.add(key)
+def suggest_radios(
+    report: Report, cfg: Config, ports: list[PortInfo], file: Path | None = None
+) -> None:
+    """Config entries for detected radios that no radio entry matches."""
+    from radio_web_remote.config_radios import entries_yaml, radio_ids, unconfigured_radios
+
+    found = unconfigured_radios(cfg, ports)
+    ids = radio_ids(found, {rc.id for rc in cfg.radios})
+    where = str(file) if file else "config.yaml"
+    for r, rid in zip(found, ids, strict=True):
         report.add(
             "info",
             "Not configured yet",
-            f"{model} on {p.device}. Add to config.yaml:\n"
-            f"    radios:\n"
-            f"      - id: {model.lower().replace('-', '')}\n"
-            f"        driver: {DRIVER_FOR.get(model, '?')}\n"
-            f"        match:\n"
-            f'          usb_serial: "{serial}"',
+            f"{r.model} on {r.device}. Run `radio-web-remote init` to add it to "
+            f"{where}, or add it under `radios:` yourself:\n"
+            + entries_yaml([r], [rid], "    ").rstrip("\n"),
         )
 
 
@@ -526,7 +525,8 @@ async def run(
         cfg = load_config(cfg_path, config_dir)
     except (ValidationError, ValueError, OSError) as exc:
         error = str(exc)
-    check_config(report, cfg, source, error)
+    target = (config_dir or data_dir) / "config.yaml"
+    check_config(report, cfg, source, error, target)
     if cfg is None:
         return report
     check_data(report, cfg, data_dir)
@@ -555,7 +555,7 @@ async def run(
             report.add("info", f"Radio {rc.id!r} ({rc.driver})", "radio check skipped")
             continue
         await check_radio(report, rc, ports, devices, transport_factory, listen_audio)
-    suggest_radios(report, cfg, ports)
+    suggest_radios(report, cfg, ports, source or target)
     return report
 
 

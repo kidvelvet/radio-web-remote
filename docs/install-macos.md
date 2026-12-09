@@ -12,7 +12,7 @@ curl -fsSL https://raw.githubusercontent.com/kidvelvet/radio-web-remote/main/pac
 ```
 
 Add `~/.local/bin` to your PATH if the script says so. Run it again to
-upgrade.
+upgrade; [Upgrading](../README.md#upgrading) says how to restart the server.
 
 ## First run
 
@@ -24,9 +24,22 @@ radio-web-remote init
 radio-web-remote doctor
 ```
 
-`doctor` finds the radio and prints a `radios:` entry for
-`~/Library/Application Support/radio-web-remote/config.yaml`. Set up the
-radio's menus first: [radio-setup.md](radio-setup.md).
+Connect the radios and switch them on first. `init` writes
+`~/Library/Application Support/radio-web-remote/config.yaml` with the radios
+it finds, matched by USB serial number; run it again after connecting
+another radio to add it. `doctor` then checks each radio. Set up the radio's
+menus first: [radio-setup.md](radio-setup.md).
+
+Finder hides the Library folder. To open the file:
+
+```bash
+open -e ~/Library/Application\ Support/radio-web-remote/config.yaml
+```
+
+Or in Finder press Shift-Cmd-G and paste
+`~/Library/Application Support/radio-web-remote`. If you edit it in
+TextEdit, turn off Edit > Substitutions > Smart Quotes first: curly quotes
+stop the file loading.
 
 ## Microphone permission (needed even to listen)
 

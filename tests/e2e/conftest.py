@@ -52,6 +52,7 @@ def server(tmp_path_factory):
     _cli(
         "init",
         *common,
+        "--no-radios",
         "--username",
         "admin",
         "--callsign",

@@ -216,6 +216,6 @@ fi
 
 say ""
 say "Next:"
-say "  radio-web-remote init      # first time: admin account and certificates"
+say "  radio-web-remote init      # first time: admin account, certificates, config.yaml"
 say "  radio-web-remote doctor    # finds the radio and says what to fix"
 [ "$WANT_SERVICE" = 1 ] || say "  radio-web-remote serve     # or rerun this script with --service"

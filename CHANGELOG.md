@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `init` writes `config.yaml` when there is none, with the radios it finds
+  on USB, matched by serial number, and prints where the file is. Run it
+  again after connecting another radio to add that one; the file as it was
+  is kept as `config.yaml.bak`. A file it cannot add to safely is left alone
+  and the entries are printed instead. `init --no-radios` skips this.
+  Before, `init` wrote no config file and `doctor` said to add radios to
+  `config.yaml` without saying where it was (on macOS it is in a folder
+  Finder hides).
+- README: an Upgrading section (run the install line again, then restart
+  the server, for each way of running it).
+- `doctor` names the config file in its fixes, and says to run `init` when
+  there is no file or a radio is not configured yet.
+
 ## 0.1.5 (2026-12-01)
 
 ### Added

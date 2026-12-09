@@ -241,3 +241,17 @@ def test_doctor_lists_ca_and_database_damage_under_what_to_fix(tmp_path):
     text = report.render()
     assert "Nothing to fix" not in text and "Restore it from a backup" in text
     assert not any("re-issued" in f.text for f in report.findings)
+
+
+def test_no_config_file_says_where_init_writes_it(tmp_path):
+    """A new user could not find config.yaml (2026-12-08): doctor names the file."""
+    target = tmp_path / "config.yaml"
+    r = doctor.Report()
+    doctor.check_config(r, Config(), None, None, target)
+    nofile = next(f for f in r.findings if f.text == "no config file: built-in defaults")
+    assert nofile.level == "warn" and f"writes {target}" in (nofile.fix or "")
+    noradio = next(f for f in r.findings if f.text == "no radios configured")
+    assert "radio-web-remote init" in (noradio.fix or "") and str(target) in (noradio.fix or "")
+    r = doctor.Report()
+    doctor.suggest_radios(r, Config(), [IC7300], target)
+    assert f"add it to {target}" in r.findings[0].text
